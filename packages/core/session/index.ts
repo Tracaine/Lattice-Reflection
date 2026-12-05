@@ -44,6 +44,9 @@ export class MockSession {
     private readonly binding: ResolvedBinding,
     private readonly send: (event: CompanionEvent) => void,
     private readonly pickBackend?: (characterId: string) => { backend: SessionBackend; modelId: string },
+    private readonly externalMedia?: (phase: {
+      turnId:string; epoch:number; audio:import("../../contracts/avatar-speech").SpeechProviderEvent
+    }) => void,
   ) {}
 
   private emit<K extends keyof EventBodies>(kind: K, body: EventBodies[K], turnId: string | null = null) {
@@ -105,7 +108,9 @@ export class MockSession {
     try {
       const profile = this.store.getProfile(characterId);
       const picked = this.pickBackend?.(characterId);
-      const memories = this.store.memories(characterId);
+      const backend = picked?.backend ?? builtinMock(this.binding);
+      const capabilities = backend.capabilities();
+      const memories = capabilities.contextOwner==="companion" ? this.store.memories(characterId) : [];
       // Rank reviewed notes lexically; an empty match deliberately sends no memories.
       const tokens = new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
       const relevant = memories.map(m => ({m, score: new Set((m.text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter(t => tokens.has(t))).size}))
@@ -131,11 +136,10 @@ export class MockSession {
       let offset = 0;
       let outcome: "completed" | "failed" | "cancelled" = "failed";
       let finishKind: "completed" | "limited" | "filtered" = "completed";
-      const backend = picked?.backend ?? builtinMock(this.binding);
       for await (const event of backend.runTurn({
         scope: { characterId, conversationId, channelId, turnId },
         input: { messageId: accepted.messageId, text },
-        context: { instructions: profile.instructions, memories: relevant, history: history
+        context: capabilities.contextOwner==="external" ? null : { instructions: profile.instructions, memories: relevant, history: history
           .filter(message => message.turnId !== turnId)
           .map(message => ({ role: message.role, text: message.text, partial: message.status !== "complete" })) },
       }, controller.signal)) {
@@ -149,6 +153,7 @@ export class MockSession {
           revision = updated.revision;
           offset = updated.text.length;
         }
+        if(event.kind==="audio"&&capabilities.audio==="pcm24_mono") this.externalMedia?.({turnId,epoch:this.epoch,audio:event.event});
         if (event.kind === "response.finished") { outcome = "completed"; finishKind = event.outcome; }
         if (event.kind === "response.failed") this.emit("system.problem", event.error, turnId);
         if (event.kind === "response.cancelled") outcome = "cancelled";

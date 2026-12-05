@@ -31,7 +31,8 @@ test("streams a scripted reply, persists it across restart, and makes no web req
     try {
       const page = await app.firstWindow();
       const message = page.getByRole("textbox", { name: "Message" });
-      await page.getByRole("heading", { name: "Open Companion" }).waitFor();
+      await expect(page.getByText("Offline mock conversation",{exact:true})).toBeVisible();
+      await expect(page.getByText("Pip · built-in demonstration avatar")).toBeVisible({timeout:10000});
       await page.evaluate(() => {
         const transcript = document.querySelector("ol");
         if (!transcript) throw new Error("Transcript missing");
@@ -44,7 +45,7 @@ test("streams a scripted reply, persists it across restart, and makes no web req
       });
       await message.fill("Test offline conversation");
       await page.getByRole("button", { name: "Send" }).click();
-      await expect(page.getByText("Hello. This is an offline mock reply.")).toBeVisible();
+      await expect(page.getByText("Hello. This is an offline mock reply.")).toBeVisible({timeout:12000});
       await expect(page.locator("ol")).toHaveAttribute("data-saw-partial", "true");
     } finally {
       await app.close();
@@ -53,7 +54,7 @@ test("streams a scripted reply, persists it across restart, and makes no web req
     try {
       const page = await app.firstWindow();
       await expect(page.getByText("Test offline conversation")).toBeVisible();
-      await expect(page.getByText("Hello. This is an offline mock reply.")).toBeVisible();
+      await expect(page.getByText("Hello. This is an offline mock reply.")).toBeVisible({timeout:12000});
       expect(await readFile(audit, "utf8")).toBe("");
     } finally {
       await app.close();

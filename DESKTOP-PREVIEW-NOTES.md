@@ -55,3 +55,8 @@ Remaining: hosted providers and physical microphone/voice quality still need
 live tests; synthesis currently starts playback only after its bounded utterance
 is downloaded. Full route precedence, a diary, comprehensive export/deletion
 and the actual external orchestration connection are not implemented yet.
+
+The external-session boundary is additionally exercised against an original
+in-process fixture (not the user's API). It verifies explicit context ownership,
+mapped conversation scope, ordered text and PCM, and no replay on disconnect
+or cancellation. No desktop setting points at an external session yet.

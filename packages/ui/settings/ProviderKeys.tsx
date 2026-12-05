@@ -4,17 +4,19 @@ import type { CredentialReply, CredentialStatus, ProviderSlot } from "../../cont
 const labels:Record<ProviderSlot,string>={openai:"OpenAI dialogue",openrouter:"OpenRouter dialogue",lmstudio:"LM Studio (optional)",speech:"OpenAI speech and transcription"};
 type CredentialCommand=(op:"status"|"save"|"remove",slot?:ProviderSlot,value?:string)=>Promise<CredentialReply>;
 export function ProviderKeys({command,disabled}:{command:CredentialCommand; disabled:boolean}) {
+  const [open,setOpen]=useState(false);
   const [slot,select]=useState<ProviderSlot>("openai");
   const [status,setStatus]=useState<CredentialStatus>();
   const [result,setResult]=useState("");
   const [busy,setBusy]=useState(false);
   const id=useId();
   useEffect(()=>{
+    if(!open)return;
     let alive=true;
     void command("status").then(r=>{if(alive){setStatus(r.status);setResult(r.error??"");}},
       ()=>{if(alive)setResult("Could not read key storage.");});
     return ()=>{alive=false;};
-  },[command]);
+  },[command,open]);
   async function run(op:"save"|"remove",key?:string) {
     if(busy||disabled)return;
     setBusy(true);setResult("");
@@ -28,7 +30,7 @@ export function ProviderKeys({command,disabled}:{command:CredentialCommand; disa
     field.value="";
     if(key)void run("save",key);
   }
-  return <details><summary>Provider keys</summary>
+  return <details onToggle={e=>setOpen(e.currentTarget.open)}><summary>Provider keys</summary>
     <p>The offline demo needs no key. Dialogue and speech are separate. Saved keys stay protected by this Windows account and are excluded from chat backups. Adding a key does not send a request.</p>
     <form onSubmit={submit}>
       <label htmlFor={id+"-slot"}>Key for</label>

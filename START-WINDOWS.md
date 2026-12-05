@@ -20,6 +20,25 @@ microphone, or avatar file. Nothing is sent to a provider unless you configure o
    know whether the mouth looked in sync and what happened on any failed step.
    An error message or a screenshot is enough. No code or terminal needed.
 
+## Optional: OpenRouter Free for development
+
+In **Provider keys**, save your key under **OpenRouter dialogue**. Under
+**Character settings**, select **OpenRouter Free (development)** and save.
+No model ID is needed. Send a short, non-private message. The free router can
+select a different model per turn, so it is useful for integration smoke checks,
+not for repeatable character or quality comparisons.
+
+This is an explicit hosted choice, not the default. It sends recent context
+and any matching reviewed notes to OpenRouter. The preset pins
+`openrouter/free` and requests zero-priced prompt, completion, and per-request
+routing. Reflection will not retry with a paid model. If free capacity is
+unavailable, wait or explicitly switch to LM Studio or the offline mock.
+Keep independent OpenAI speech off if you want this test to use no paid APIs.
+
+For a one-request developer smoke test with a key already in the environment,
+run `node tools/smoke-openrouter-free.mjs` from the project folder with Node 24.
+It sends only a fixed synthetic prompt, never a local conversation or notes.
+
 ## Optional: real text via LM Studio
 
 In LM Studio, load a chat model and start its local server on this Windows PC.

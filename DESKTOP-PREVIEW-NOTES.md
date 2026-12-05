@@ -60,3 +60,12 @@ The external-session boundary is additionally exercised against an original
 in-process fixture (not the user's API). It verifies explicit context ownership,
 mapped conversation scope, ordered text and PCM, and no replay on disconnect
 or cancellation. No desktop setting points at an external session yet.
+
+## Development dialogue choice
+
+The live Sanctuary stack has no callable API and is not used. OpenRouter Free
+is an explicit development preset. LM Studio remains the intended local route;
+the offline mock is still the default. The preset uses the existing Chat
+Completions stream rather than introducing a second response protocol. See
+the [Free Models Router](https://openrouter.ai/openrouter/free) and
+[provider price limits](https://openrouter.ai/docs/guides/routing/provider-selection#pricing-limits).

@@ -3,6 +3,7 @@ import type { CompanionCommand, CompanionEvent, Hello, Snapshot, Welcome } from 
 import type { MessageView } from "../../contracts/common";
 import type { CharacterProfile } from "../../contracts/management";
 import type { CredentialReply, ProviderSlot } from "../../contracts/credentials";
+import { OPENROUTER_FREE_MODEL, OPENROUTER_FREE_PRESET } from "../../contracts/dialogue";
 import { ProviderKeys } from "../settings/ProviderKeys";
 import type { DesiredVisual } from "../../contracts/avatar-speech";
 import { parseEvent } from "../../contracts/validation";
@@ -20,6 +21,28 @@ declare global {
     credentials(op:"status"|"save"|"remove",slot?:ProviderSlot,value?:string):Promise<CredentialReply>;
     backup?():Promise<{message?:string;error?:string}>;restore?():Promise<{message?:string;error?:string}>;
   } }
+}
+
+
+function DialogueFields({settings}:{settings:Settings}) {
+  const [provider,setProvider]=useState(settings.kind==="openrouter"&&settings.model===OPENROUTER_FREE_MODEL
+    ? OPENROUTER_FREE_PRESET : settings.kind);
+  const [model,setModel]=useState(settings.model===OPENROUTER_FREE_MODEL?"":settings.model);
+  const free=provider===OPENROUTER_FREE_PRESET;
+  return <>
+    <label htmlFor="dialogue-provider">Dialogue provider</label>
+    <select id="dialogue-provider" name="provider" value={provider} onChange={e=>setProvider(e.target.value)}>
+      <option value="mock">Offline mock</option>
+      <option value={OPENROUTER_FREE_PRESET}>OpenRouter Free (development)</option>
+      <option value="lmstudio">LM Studio (this PC)</option>
+      <option value="openai">OpenAI (custom model)</option>
+      <option value="openrouter">OpenRouter (custom model)</option>
+    </select>
+    <label>Exact model ID <input name="model" value={free?OPENROUTER_FREE_MODEL:model} readOnly={free}
+      onChange={e=>setModel(e.target.value)} maxLength={200}/></label>
+    {free&&<p>This preset sends dialogue to OpenRouter and can use a different free model on each turn.
+      It never tries a paid dialogue model. Paid speech, if enabled separately, is not included in this preset.</p>}
+  </>;
 }
 
 export function Chat() {
@@ -275,7 +298,9 @@ export function Chat() {
     </aside>
     <main>
       <header><h1>Open Companion</h1>
-        <p>{state?.settings.kind==="mock"?"Offline mock conversation":`${state?.settings.kind??"Connecting"} · ${state?.settings.model??""}`}</p>
+        <p>{state?.settings.kind==="mock"?"Offline mock conversation":
+          state?.settings.kind==="openrouter"&&state.settings.model===OPENROUTER_FREE_MODEL?
+            "OpenRouter Free · "+OPENROUTER_FREE_MODEL:`${state?.settings.kind??"Connecting"} · ${state?.settings.model??""}`}</p>
         {state&&<div className="character-picker"><label htmlFor="character-picker">Character</label> <select id="character-picker" value={state.selected} disabled={pending||recording} onChange={e=>{stopVoice();setProblem("");manage({op:"select",characterId:e.target.value});}}>
           {state.profiles.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></div>}
       </header>
@@ -304,17 +329,15 @@ export function Chat() {
         <details><summary>Character settings</summary>
           <form key={selected.id+"-"+selected.revision} onSubmit={e=>{
             e.preventDefault();const f=new FormData(e.currentTarget);const str=(k:string)=>String(f.get(k)??"");
+            const free=str("provider")===OPENROUTER_FREE_PRESET;
             manage({op:"profile",name:str("name"),biography:str("bio"),instructions:str("instructions"),
-              settings:{kind:str("provider"),model:str("model"),port:Number(str("port")),buffered:f.has("buffered"),speech:f.has("speech"),voice:str("voice")}});
+              settings:{kind:free?"openrouter":str("provider"),model:free?OPENROUTER_FREE_MODEL:str("model"),port:Number(str("port")),buffered:f.has("buffered"),speech:f.has("speech"),voice:str("voice")}});
             setProblem("");
           }}>
             <label>Name <input name="name" defaultValue={selected.name} maxLength={80} required/></label>
             <label>Biography <textarea name="bio" defaultValue={selected.biography} maxLength={6000}/></label>
             <label>Conversation instructions <textarea name="instructions" defaultValue={selected.instructions} maxLength={12000}/></label>
-            <label>Dialogue provider <select name="provider" defaultValue={state.settings.kind}>
-              <option value="mock">Offline mock</option><option value="lmstudio">LM Studio (this PC)</option><option value="openai">OpenAI</option><option value="openrouter">OpenRouter</option>
-            </select></label>
-            <label>Exact model ID <input name="model" defaultValue={state.settings.model} maxLength={200}/></label>
+            <DialogueFields settings={state.settings}/>
             <label>LM Studio port <input name="port" type="number" min="1" max="65535" defaultValue={state.settings.port} required/></label>
             <label><input type="checkbox" name="buffered" defaultChecked={state.settings.buffered}/> Buffered provider response</label>
             <label><input type="checkbox" name="speech" defaultChecked={state.settings.speech}/> Enable independent OpenAI speech (may incur API charges)</label>

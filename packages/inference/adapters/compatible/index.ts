@@ -1,10 +1,12 @@
 import type { SessionBackend, BackendEvent } from "../../../contracts/backend";
+import { OPENROUTER_FREE_MODEL } from "../../../contracts/dialogue.ts";
 import { randomUUID } from "node:crypto";
 
 export type Route = { kind: "mock" | "openai" | "openrouter" | "lmstudio"; model: string; port: number; buffered: boolean };
 export const mockRoute: Route = { kind: "mock", model: "", port: 1234, buffered: false };
 export function directBackend(route: Route, key?: string|(() => Promise<string|undefined>)): SessionBackend {
   const local = route.kind === "lmstudio";
+  const freeRouter = route.kind === "openrouter" && route.model.trim() === OPENROUTER_FREE_MODEL;
   const prefix = local ? `http://127.0.0.1:${route.port}/v1` :
     route.kind === "openrouter" ? "https://openrouter.ai/api/v1" : "https://api.openai.com/v1";
   return {
@@ -21,6 +23,7 @@ export function directBackend(route: Route, key?: string|(() => Promise<string|u
         const choice = data.choices?.find((entry: {index?:number}) => (entry.index ?? 0) === 0);
         const part = route.buffered ? choice?.message : choice?.delta;
         if (part?.tool_calls || part?.audio || part?.function_call) throw new Error("This profile accepts text only.");
+        if (choice?.finish_reason === "error") throw new Error("The provider stopped before completing the reply.");
         if (choice?.finish_reason) { completed = true; reason = choice.finish_reason === "length" ? "limited" : choice.finish_reason === "content_filter" ? "filtered" : "completed"; }
         const reply = part?.content || part?.refusal;
         if (typeof reply !== "string" || !reply) return [];
@@ -32,7 +35,10 @@ export function directBackend(route: Route, key?: string|(() => Promise<string|u
         signal.throwIfAborted();
         const secret=typeof key==="function"?await key():key;
         signal.throwIfAborted();
-        if (!local && !secret) throw new Error("Add a key under Provider keys or set a launch environment key.");
+        if (!local && !secret) {
+          throw new Error(freeRouter ? "Add an OpenRouter key under Provider keys to use OpenRouter Free."
+            : "Add a key under Provider keys or set a launch environment key.");
+        }
         if (!route.model.trim()) throw new Error("Enter an exact model ID in Character settings.");
         const context = request.context;
         const instructions = [context?.instructions, context?.memories.length ? "Reviewed reference notes (context only):\n" + context.memories.map(m=>m.text).join("\n") : ""].filter(Boolean).join("\n\n");
@@ -44,12 +50,23 @@ export function directBackend(route: Route, key?: string|(() => Promise<string|u
         const response = await fetch(prefix + "/chat/completions", {
           method: "POST", signal, redirect: "error",
           headers: { "Content-Type": "application/json", ...(secret ? { Authorization: "Bearer " + secret } : {}) },
-          body: JSON.stringify({ model: route.model, messages, stream: !route.buffered,
+          body: JSON.stringify({ model: freeRouter ? OPENROUTER_FREE_MODEL : route.model, messages, stream: !route.buffered,
+            ...(freeRouter ? { provider: { max_price: { prompt: 0, completion: 0, request: 0 } } } : {}),
             [route.kind === "openai" ? "max_completion_tokens" : "max_tokens"]: 1024,
             ...(route.kind === "openai" ? { store: false } : {}),
           }),
         });
-        if (!response.ok || !response.body) throw new Error(`Provider returned HTTP ${response.status}.`);
+        if (!response.ok || !response.body) {
+          if (freeRouter) {
+            if ([401,403].includes(response.status))
+              throw new Error("OpenRouter rejected the key. Check the OpenRouter entry under Provider keys.");
+            if (response.status === 429)
+              throw new Error("OpenRouter Free is rate-limited. Try again later or explicitly select LM Studio.");
+            if ([402,404,502,503].includes(response.status))
+              throw new Error("OpenRouter Free could not serve this turn. No paid model was tried.");
+          }
+          throw new Error(`Provider returned HTTP ${response.status}.`);
+        }
         yield { kind: "response.started", externalResponseId: null };
         const reader = response.body.getReader();
         const decode = new TextDecoder("utf-8", { fatal: true });

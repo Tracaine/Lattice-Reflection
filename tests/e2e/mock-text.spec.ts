@@ -190,3 +190,33 @@ test("uses the chosen loopback route and a Windows-protected provider key",async
     await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
   }
 });
+
+test("pins the development choice to OpenRouter Free and leaves the other character offline",async()=>{
+  const dir=await mkdtemp(join(tmpdir(),"open-companion-free-"));
+  const app=await electron.launch({
+    executablePath:process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,args,timeout:10000,
+    env:{...Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string] => entry[1]!==undefined)),
+      OPENROUTER_API_KEY:"",OPEN_COMPANION_TEST_DATA:dir},
+  });
+  try{
+    const page=await app.firstWindow();
+    await expect(page.getByText("Offline mock conversation",{exact:true})).toBeVisible();
+    await page.getByText("Character settings",{exact:true}).click();
+    await page.getByRole("combobox",{name:"Dialogue provider",exact:true}).selectOption("openrouter-free");
+    const model=page.getByLabel("Exact model ID",{exact:true});
+    await expect(model).toHaveValue("openrouter/free");
+    await expect(model).not.toBeEditable();
+    await page.getByRole("button",{name:"Save character settings"}).click();
+    await expect(page.getByText("OpenRouter Free · openrouter/free",{exact:true})).toBeVisible();
+    const message=page.getByRole("textbox",{name:"Message",exact:true});
+    await message.fill("Synthetic test; no request without a key");
+    await page.getByRole("button",{name:"Send",exact:true}).click();
+    await expect(page.getByRole("alert")).toHaveText("Add an OpenRouter key under Provider keys to use OpenRouter Free.");
+    await page.getByRole("combobox",{name:"Character",exact:true}).selectOption({label:"Rowan"});
+    await expect(page.getByText("Offline mock conversation",{exact:true})).toBeVisible();
+    await expect(page.getByText("Synthetic test; no request without a key",{exact:true})).toHaveCount(0);
+  }finally{
+    await app.close();
+    await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  }
+});

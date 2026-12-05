@@ -57,3 +57,41 @@ describe("compatible dialogue provider",()=>{
     expect(fetch).not.toHaveBeenCalled();
   });
 });
+
+describe("OpenRouter Free development route",()=>{
+  const free:Route={kind:"openrouter",port:1234,model:"openrouter/free",buffered:false};
+  it("posts the exact free router and zero price ceilings to Chat Completions",async()=>{
+    const fetch=vi.fn().mockResolvedValue(stream(
+      ': OPENROUTER PROCESSING\n\n',
+      'data: {"model":"fixture-free","choices":[{"delta":{"content":"Ready"},"finish_reason":"stop"}]}\n\n',
+      'data: [DONE]\n\n',
+    ));
+    vi.stubGlobal("fetch",fetch);
+    expect((await run(free,undefined,"fixture-key")).at(-1)).toEqual({kind:"response.finished",outcome:"completed"});
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url,options]=fetch.mock.calls[0]!;
+    expect(url).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect(options).toMatchObject({redirect:"error",method:"POST",headers:{Authorization:"Bearer fixture-key"}});
+    const body=JSON.parse(options.body);
+    expect(body).toMatchObject({model:"openrouter/free",stream:true,provider:{max_price:{prompt:0,completion:0,request:0}}});
+    expect(body).not.toHaveProperty("models");
+    expect(body).not.toHaveProperty("route");
+  });
+  it.each([402,429,503])("does not substitute a model on HTTP %s",async(status)=>{
+    const fetch=vi.fn().mockResolvedValue(Response.json({error:{message:"private provider details"}},{status}));
+    vi.stubGlobal("fetch",fetch);
+    const events=await run(free,undefined,"fixture-key");
+    expect(events).toHaveLength(1);
+    expect(events[0]?.kind).toBe("response.failed");
+    expect(JSON.stringify(events)).not.toContain("private provider details");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it("does not send on a missing key and keeps another OpenRouter model a separate choice",async()=>{
+    const fetch=vi.fn().mockResolvedValue(stream('data: {"choices":[{"delta":{"content":"Ready"},"finish_reason":"stop"}]}\n\n'));
+    vi.stubGlobal("fetch",fetch);
+    expect(await run(free)).toMatchObject([{kind:"response.failed",error:{message:"Add an OpenRouter key under Provider keys to use OpenRouter Free."}}]);
+    expect(fetch).not.toHaveBeenCalled();
+    await run({...free,model:"explicit/custom"},undefined,"fixture-key");
+    expect(JSON.parse(fetch.mock.calls[0]![1].body)).not.toHaveProperty("provider");
+  });
+});

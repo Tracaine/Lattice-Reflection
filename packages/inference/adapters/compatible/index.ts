@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 
 export type Route = { kind: "mock" | "openai" | "openrouter" | "lmstudio"; model: string; port: number; buffered: boolean };
 export const mockRoute: Route = { kind: "mock", model: "", port: 1234, buffered: false };
-export function directBackend(route: Route, secret?: string): SessionBackend {
+export function directBackend(route: Route, key?: string|(() => Promise<string|undefined>)): SessionBackend {
   const local = route.kind === "lmstudio";
   const prefix = local ? `http://127.0.0.1:${route.port}/v1` :
     route.kind === "openrouter" ? "https://openrouter.ai/api/v1" : "https://api.openai.com/v1";
@@ -29,7 +29,10 @@ export function directBackend(route: Route, secret?: string): SessionBackend {
         return [{ kind: "text.delta", index: index++, text: reply }];
       };
       try {
-        if (!local && !secret) throw new Error("No provider key in the app's launch environment. See START-WINDOWS.md.");
+        signal.throwIfAborted();
+        const secret=typeof key==="function"?await key():key;
+        signal.throwIfAborted();
+        if (!local && !secret) throw new Error("Add a key under Provider keys or set a launch environment key.");
         if (!route.model.trim()) throw new Error("Enter an exact model ID in Character settings.");
         const context = request.context;
         const instructions = [context?.instructions, context?.memories.length ? "Reviewed reference notes (context only):\n" + context.memories.map(m=>m.text).join("\n") : ""].filter(Boolean).join("\n\n");
@@ -42,7 +45,7 @@ export function directBackend(route: Route, secret?: string): SessionBackend {
           method: "POST", signal, redirect: "error",
           headers: { "Content-Type": "application/json", ...(secret ? { Authorization: "Bearer " + secret } : {}) },
           body: JSON.stringify({ model: route.model, messages, stream: !route.buffered,
-            [local ? "max_tokens" : "max_completion_tokens"]: 1024,
+            [route.kind === "openai" ? "max_completion_tokens" : "max_tokens"]: 1024,
             ...(route.kind === "openai" ? { store: false } : {}),
           }),
         });

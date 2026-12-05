@@ -31,14 +31,27 @@ not the voice. Real dialogue stays silent unless separately configured for speec
 
 ## Optional: hosted providers
 
-Configure the intended provider explicitly in Character settings. The hosted
-provider receives the message, recent conversation, and matching reviewed notes.
-Cloud speech separately sends reply text for synthesis and recordings you
-explicitly make for transcription. Do not paste credentials into chat or commit
-them. Launch from a terminal with the appropriate environment variables set in
-that terminal: OPENAI_API_KEY, OPENROUTER_API_KEY, or OPENAI_SPEECH_API_KEY.
-The apps do not save these keys. Test hosted usage only if you intend to use a
-billed account.
+1. In **Provider keys**, select the intended provider and enter that key in the
+   app. Use a separate entry under **OpenAI speech and transcription** if you
+   plan to enable voice; there is no automatic reuse of the dialogue key.
+   Never paste keys into chat or GitHub. Saving a key does not make a request.
+2. In **Character settings**, select a dialogue provider and exact model ID
+   and save. To use OpenAI speech, enable it separately, choose a voice, and
+   click **Enable voice** on the stage. Speech is generated and may incur API charges.
+3. For microphone input, hold **Hold to talk** (Space also works when focused)
+   and release to transcribe. You can also use **Start recording** / **Stop recording**.
+   The result is an editable draft; click **Send** when you're ready.
+   **Cancel microphone** discards an in-progress capture or transcription.
+
+The chosen dialogue provider receives the current message, recent turns and
+matching notes. OpenAI speech receives text for synthesis or microphone audio
+you explicitly record and release. The offline preview is still the default.
+
+Keys saved in the app are encrypted for the current Windows account and kept
+out of chat backups. You can remove them in **Provider keys**. Developers can
+still supply OPENAI_API_KEY, OPENROUTER_API_KEY, LM_STUDIO_API_KEY or
+OPENAI_SPEECH_API_KEY in the app's launch environment; a saved key takes
+precedence over the corresponding variable.
 
 ## Build from source (for developers)
 

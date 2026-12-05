@@ -119,3 +119,73 @@ test("speaks offline, stops the mouth, and isolates notes between characters",as
     console.log("Presence: closed");
   }
 });
+
+test("uses the chosen loopback route and a Windows-protected provider key",async()=>{
+  test.skip(process.platform!=="win32","Windows-protected storage is only enabled on Windows.");
+  const {createServer}=await import("node:http");
+  const dir=await mkdtemp(join(tmpdir(),"open-companion-providers-"));
+  const requests:Array<{url:string|undefined;auth:string|undefined;body:unknown}>=[];
+  const server=createServer(async(req,res)=>{
+    try {
+      const chunks:Buffer[]=[];
+      for await(const part of req)chunks.push(Buffer.from(part));
+      requests.push({url:req.url,auth:req.headers.authorization,body:JSON.parse(Buffer.concat(chunks).toString("utf8"))});
+      res.writeHead(200,{"Content-Type":"text/event-stream"});
+      res.end('data: {"choices":[{"delta":{"content":"Reply from the selected local route."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    } catch {res.writeHead(400);res.end();}
+  });
+  await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+  const address=server.address();
+  if(!address||typeof address==="string")throw Error("Fixture did not bind to loopback.");
+  const launch=()=>electron.launch({
+    executablePath:process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,args,timeout:10000,
+    env:{...Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string] => entry[1]!==undefined)),
+      LM_STUDIO_API_KEY:"",OPEN_COMPANION_TEST_DATA:dir},
+  });
+  try{
+    let app=await launch();
+    try{
+      const page=await app.firstWindow();
+      await page.getByText("Provider keys",{exact:true}).click();
+      await page.getByRole("combobox",{name:"Key for"}).selectOption("lmstudio");
+      await page.getByLabel("Provider API key",{exact:true}).fill("local-fixture-key");
+      await page.getByRole("button",{name:"Save provider key"}).click();
+      await expect(page.getByText("An encrypted key is saved.")).toBeVisible();
+      const sealed=await readFile(join(dir,"provider-keys","lmstudio.sealed"));
+      expect(sealed.includes(Buffer.from("local-fixture-key"))).toBe(false);
+      expect(sealed.includes(Buffer.from("local-fixture-key","utf16le"))).toBe(false);
+      expect(requests).toHaveLength(0);
+      await page.getByText("Character settings",{exact:true}).click();
+      await page.getByRole("combobox",{name:"Dialogue provider"}).selectOption("lmstudio");
+      await page.getByLabel("Exact model ID").fill("fixture-model");
+      await page.getByLabel("LM Studio port").fill(String(address.port));
+      await page.getByRole("button",{name:"Save character settings"}).click();
+      await expect(page.getByText("lmstudio · fixture-model",{exact:true})).toBeVisible();
+      await page.getByRole("textbox",{name:"Message",exact:true}).fill("First loopback turn");
+      await page.getByRole("button",{name:"Send",exact:true}).click();
+      await expect(page.getByText("Reply from the selected local route.",{exact:true})).toHaveCount(1);
+      expect(requests[0]).toMatchObject({url:"/v1/chat/completions",auth:"Bearer local-fixture-key",
+        body:{model:"fixture-model",stream:true,messages:expect.arrayContaining([{role:"user",content:"First loopback turn"}])}});
+    }finally{await app.close();}
+    app=await launch();
+    try{
+      const page=await app.firstWindow();
+      await expect(page.getByText("lmstudio · fixture-model",{exact:true})).toBeVisible();
+      await expect(page.getByText("First loopback turn",{exact:true})).toBeVisible();
+      await page.getByText("Provider keys",{exact:true}).click();
+      await page.getByRole("combobox",{name:"Key for"}).selectOption("lmstudio");
+      await expect(page.getByText("An encrypted key is saved.")).toBeVisible();
+      await page.getByRole("button",{name:"Remove saved key"}).click();
+      await expect(page.getByText("Saved provider key removed.")).toBeVisible();
+      await page.getByRole("textbox",{name:"Message",exact:true}).fill("Second loopback turn");
+      await page.getByRole("button",{name:"Send",exact:true}).click();
+      await expect(page.getByText("Reply from the selected local route.",{exact:true})).toHaveCount(2);
+      expect(requests).toHaveLength(2);
+      expect(requests[1]?.auth).toBeUndefined();
+    }finally{await app.close();}
+  }finally{
+    server.closeAllConnections();
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+    await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  }
+});

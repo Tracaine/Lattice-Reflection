@@ -1,6 +1,9 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 contextBridge.exposeInMainWorld("companionHost", {
+  credentials(op:"status"|"save"|"remove", slot?:string, value?:string) {
+    return ipcRenderer.invoke("companion:credentials",op,slot,value);
+  },
   backup() { return ipcRenderer.invoke("companion:data","backup"); },
   restore() { return ipcRenderer.invoke("companion:data","restore"); },
   avatar(op: string, id: string) { return ipcRenderer.invoke("companion:avatar",op,id); },

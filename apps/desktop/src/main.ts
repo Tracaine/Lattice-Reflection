@@ -1,10 +1,12 @@
-import { app, BrowserWindow, ipcMain, dialog, MessageChannelMain, net, protocol, session, utilityProcess } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, MessageChannelMain, net, protocol, safeStorage, session, utilityProcess } from "electron";
 import { copyFileSync, appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, renameSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { ProviderVault } from "./vault";
+import { isProviderSlot } from "../../../packages/contracts/credentials";
 import { inspectVrm, maxAvatarBytes } from "../../../packages/avatar/vrm-input";
 
 const origin = "companion://app";
@@ -82,6 +84,38 @@ else void app.whenReady().then(() => {
     renameSync(pending,database);
   }
   const broker = utilityProcess.fork(join(__dirname, "broker.cjs"), [database]);
+  const vault = new ProviderVault(join(app.getPath("userData"), "provider-keys"), {
+    available: async () => process.platform==="win32" && await safeStorage.isAsyncEncryptionAvailable(),
+    seal: value => safeStorage.encryptStringAsync(value),
+    open: async bytes => (await safeStorage.decryptStringAsync(bytes)).result,
+  });
+  ipcMain.handle("companion:credentials", async (event, op:unknown, slot:unknown, value:unknown) => {
+    if(!owner(event))return {error:"Request not authorized."};
+    try {
+      if(op==="status")return {status:await vault.status()};
+      if(!isProviderSlot(slot))return {error:"Choose a valid provider."};
+      if(op==="save") {
+        if(typeof value!=="string" || !/^[!-~]{1,4096}$/.test(value))
+          return {error:"Enter a key without spaces."};
+        if(!(await vault.status()).available)return {error:"OS-protected storage is unavailable. Use a launch environment variable instead."};
+        await vault.save(slot,value);
+        return {status:await vault.status(),message:"Provider key saved in Windows-protected storage."};
+      }
+      if(op==="remove") {
+        await vault.remove(slot);
+        return {status:await vault.status(),message:"Saved provider key removed."};
+      }
+      return {error:"Unknown credential operation."};
+    } catch { return {error:"Could not update or read protected key storage."}; }
+  });
+  broker.on("message", (event:unknown) => {
+    if(!event||typeof event!=="object")return;
+    const req=event as Record<string,unknown>;
+    if(req.type!=="credentials.resolve"||!isProviderSlot(req.slot)||typeof req.id!=="string"||!(/^[a-f0-9-]{36}$/.test(req.id)))return;
+    const {id,slot}=req;
+    const deliver=(data:Record<string,unknown>)=>{ if (broker.pid!==undefined) broker.postMessage({type:"credentials.resolved",id,...data}); };
+    void vault.load(slot).then(value=>deliver({value}),()=>deliver({error:true})).catch(()=>{});
+  });
   ipcMain.handle("companion:data",async(event,op:unknown)=>{
     if(!owner(event))return {error:"Request not authorized."};
     try{

@@ -26,7 +26,7 @@ This is not a sign-off on M0 or M1. Windows startup and hands-on voice/rendering
 quality need Windows evidence. Package layout and Windows executable format can
 be verified cross-platform, but that is not a Windows launch. Real model and
 speech accounts and a user-supplied VRM are not exercised by the offline tests.
-Full route precedence and protected key entry are not implemented. Reviewed
+Full route precedence is not implemented. Reviewed
 notes are manually saved and lexically matched; there is no diary or automatic
 memory writing. Avatar assets are not included in database backup. The actual
 external orchestration mapping needs the user's API contract; this preview
@@ -34,3 +34,24 @@ does not connect to it. Telegram, VRMA and Android remain deferred.
 
 The included mock audio is an offline, synthetic demonstration line, not a
 recording from the reference product or a copy of its avatar or code.
+
+## Offline acceptance and provider/voice swath
+
+Bill ran the first portable artifact on his Windows PC on December 5, 2026.
+Pip's voice was audible and his mouth looked reasonably in sync to Bill.
+Stop cut speech and movement mid-line. Rowan behaved the same way, and each
+character retained their own conversation after relaunch. This is hands-on
+evidence for the offline experience, not a claim about a production voice.
+
+The next swath added in-app Windows-protected credentials, a separate speech
+adapter that checks and normalizes PCM (including uneven network chunk
+boundaries), and permission-gated hold-to-talk with an editable draft and
+explicit cancellation. Saving a key alone does not call any provider. The CI
+suite exercises the packaged app with an actual loopback HTTP connection and
+an encrypted fixture key, not a paid service. Provider request/response
+fixtures cover the hosted speech wire format without contacting a live account.
+
+Remaining: hosted providers and physical microphone/voice quality still need
+live tests; synthesis currently starts playback only after its bounded utterance
+is downloaded. Full route precedence, a diary, comprehensive export/deletion
+and the actual external orchestration connection are not implemented yet.

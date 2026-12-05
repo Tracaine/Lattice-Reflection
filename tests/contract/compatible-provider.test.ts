@@ -54,6 +54,6 @@ describe("compatible dialogue provider",()=>{
     expect((await run({...route,kind:"openai"})).at(-1)?.kind).toBe("response.failed");
     expect(fetch).not.toHaveBeenCalled();
     expect(await run(route,AbortSignal.abort())).toEqual([{kind:"response.cancelled"}]);
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

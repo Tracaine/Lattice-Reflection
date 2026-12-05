@@ -9,6 +9,8 @@ import type { Welcome } from "../../../packages/contracts/companion";
 import { CompanionStore } from "../../../packages/storage";
 import { directBackend, mockRoute } from "../../../packages/inference/adapters/compatible";
 import { builtinMock } from "../../../packages/session-backends/builtin";
+import { openAISpeech } from "../../../packages/speech/adapters/openai";
+import type { ProviderSlot } from "../../../packages/contracts/credentials";
 import { MockSession } from "../../../packages/core/session";
 
 const config = seed as SeedConfiguration;
@@ -61,19 +63,31 @@ const scopeAt = (index: number) => ({
   characterId:config.characters[index]!.id, conversationId:conversations[index]!.id, channelId:channel.id,
   avatarId:store.getProfile(config.characters[index]!.id).avatarId,
 });
-const wav = (pcm: ArrayBuffer) => {
-  const header = Buffer.alloc(44);
-  header.write("RIFF"); header.writeUInt32LE(pcm.byteLength+36,4); header.write("WAVEfmt ",8);
-  header.writeUInt32LE(16,16); header.writeUInt16LE(1,20); header.writeUInt16LE(1,22);
-  header.writeUInt32LE(24000,24); header.writeUInt32LE(48000,28); header.writeUInt16LE(2,32); header.writeUInt16LE(16,34);
-  header.write("data",36); header.writeUInt32LE(pcm.byteLength,40);
-  return Buffer.concat([header,Buffer.from(pcm)]);
+const envKeys:Record<ProviderSlot,string> = {
+  openai:"OPENAI_API_KEY",openrouter:"OPENROUTER_API_KEY",lmstudio:"LM_STUDIO_API_KEY",speech:"OPENAI_SPEECH_API_KEY",
 };
+const keyRequests=new Map<string,(value?:string,error?:boolean)=>void>();
+const providerKey = (slot:ProviderSlot) => new Promise<string|undefined>((resolve,reject)=>{
+  const id=randomUUID();
+  const finish=(value?:string,error?:boolean)=>{
+    clearTimeout(timer);keyRequests.delete(id);
+    if(error)reject(new Error("Could not unlock the saved provider key."));
+    else resolve(value??process.env[envKeys[slot]]);
+  };
+  const timer=setTimeout(()=>finish(undefined,true),5000);
+  keyRequests.set(id,finish);
+  process.parentPort.postMessage({type:"credentials.resolve",id,slot});
+});
 const hello = z.strictObject({
   protocol: z.literal("companion"), supportedVersions: z.tuple([z.literal(1)]),
   clientId: z.uuidv4(), role: z.literal("owner_ui"),
 });
 process.parentPort.on("message", event => {
+  if(event.data?.type==="credentials.resolved" && typeof event.data.id==="string") {
+    const value=event.data.value;
+    keyRequests.get(event.data.id)?.(typeof value==="string"?value:undefined,event.data.error===true);
+    return;
+  }
   if (event.data?.type === "owner.backup" && typeof event.data.path === "string" && typeof event.data.id === "string") {
     const {path,id}=event.data as {path:string;id:string};
     void store.backup(path).then(()=>process.parentPort.postMessage({type:"owner.backup.result",id,ok:true}))
@@ -86,10 +100,9 @@ process.parentPort.on("message", event => {
     characterId: profile.id, conversationId: conversation.id, channelId: conversation.channelId, avatarId: profile.avatarId,
   }, resolved, message => { if (!closed) port.postMessage(message); }, id => {
     const settings = routeFor(id);
-    const key = settings.kind === "openai" ? process.env.OPENAI_API_KEY : settings.kind === "openrouter" ?
-      process.env.OPENROUTER_API_KEY : process.env.LM_STUDIO_API_KEY;
-    return {backend: settings.kind === "mock" ? builtinMock(resolved) : directBackend(settings, key),
-      modelId:settings.kind === "mock" ? resolved.profile.modelId : settings.model};
+    const kind=settings.kind;
+    return {backend:kind==="mock"?builtinMock(resolved):directBackend(settings,()=>providerKey(kind)),
+      modelId:kind==="mock"?resolved.profile.modelId:settings.model};
   });
   let closed = false;
   let media: {id:string;controller:AbortController} | null = null;
@@ -131,45 +144,41 @@ process.parentPort.on("message", event => {
     if (cmd.op === "speech.cancel") { if(media?.id===cmd.requestId) mediaCancel(); return; }
     if (cmd.op === "speech" || cmd.op === "transcribe") {
       const settings = routeFor(current.characterId);
-      if (!settings.speech || !process.env.OPENAI_SPEECH_API_KEY) {
-        post({type:"desktop.media.error",requestId:cmd.requestId,message:"Enable OpenAI speech and launch with OPENAI_SPEECH_API_KEY to use real speech."}); return;
+      if (!settings.speech) {
+        post({type:"desktop.media.error",requestId:cmd.requestId,message:"Enable independent speech for this character first."}); return;
       }
       mediaCancel();
       const controller = new AbortController();
       media = {id:cmd.requestId,controller};
-      const signal = AbortSignal.any([controller.signal,AbortSignal.timeout(45000)]);
-      const headers = { Authorization:"Bearer "+process.env.OPENAI_SPEECH_API_KEY };
+      const signal=controller.signal;
       try {
-        if (cmd.op === "speech") {
-          const message = store.history(current.characterId,current.conversationId,5).find(m=>m.id===cmd.messageId);
-          if (message?.role!=="assistant" || message.status!=="complete" || !message.text) throw new Error("Speech requires a completed reply.");
-          if (message.text.length > 4000) throw new Error("Reply is too long for the speech profile.");
-          const response = await fetch("https://api.openai.com/v1/audio/speech",{method:"POST",redirect:"error",signal,headers:{...headers,"Content-Type":"application/json"},
-            body:JSON.stringify({model:"gpt-4o-mini-tts",voice:settings.voice,input:message.text,response_format:"pcm"})});
-          if (!response.ok || !response.body) throw new Error("Speech provider HTTP "+response.status+".");
-          let size=0;
-          const parts:Uint8Array[]=[];
-          const reader = response.body.getReader();
-          try {
-            while (true) { const p=await reader.read(); if(p.done) break; size+=p.value.length; if(size>5_760_000) throw new Error("Speech exceeded two minutes."); parts.push(p.value); }
-          } finally { void reader.cancel().catch(()=>{}); reader.releaseLock(); }
-          if (!size || size%2) throw new Error("Speech response was not valid 24 kHz PCM.");
-          const pcm = new Uint8Array(size); let at=0; for(const part of parts){pcm.set(part,at);at+=part.length;}
-          if (!signal.aborted) post({type:"desktop.pcm",requestId:cmd.requestId,pcm:pcm.buffer});
+        const key=await providerKey("speech");
+        if(signal.aborted)return;
+        if(!key)throw Error("Add a key for OpenAI speech under Provider keys.");
+        const provider=openAISpeech({key,voice:settings.voice});
+        if (cmd.op==="speech") {
+          const message=store.history(current.characterId,current.conversationId,5).find(m=>m.id===cmd.messageId);
+          if(message?.role!=="assistant"||message.status!=="complete"||!message.text)throw Error("Speech requires a completed reply.");
+          const parts:ArrayBuffer[]=[];
+          let size=0,finished=false;
+          for await (const event of provider.synthesize({utteranceId:cmd.requestId,segmentId:cmd.requestId,text:message.text,voiceBindingId:cmd.requestId},signal)){
+            if(signal.aborted)return;
+            if(event.kind==="failed")throw Error(event.error.message);
+            if(event.kind==="finished")finished=true;
+            if(event.kind==="audio"){parts.push(event.pcm);size+=event.pcm.byteLength;}
+          }
+          if(!signal.aborted&&finished){
+            const pcm=new Uint8Array(size);let at=0;
+            for(const part of parts){pcm.set(new Uint8Array(part),at);at+=part.byteLength;}
+            post({type:"desktop.pcm",requestId:cmd.requestId,pcm:pcm.buffer});
+          }
         } else {
-          if (!cmd.pcm.byteLength || cmd.pcm.byteLength>1_440_000 || cmd.pcm.byteLength%2) throw new Error("Record up to 30 seconds.");
-          const form = new FormData();
-          form.append("model","gpt-4o-mini-transcribe");
-          form.append("file",new Blob([new Uint8Array(wav(cmd.pcm))],{type:"audio/wav"}),"capture.wav");
-          const response = await fetch("https://api.openai.com/v1/audio/transcriptions",{method:"POST",redirect:"error",signal,headers,body:form});
-          if (!response.ok) throw new Error("Transcription provider HTTP "+response.status+".");
-          const result = await response.json() as {text?:unknown};
-          if (typeof result.text!=="string" || !result.text.trim()) throw new Error("No words detected.");
-          if (!signal.aborted) post({type:"desktop.transcript",requestId:cmd.requestId,text:result.text.slice(0,16000)});
+          const result=await provider.transcribe({captureId:cmd.requestId,pcm:cmd.pcm,sampleRate:24000,channels:1,language:null},signal);
+          if(!signal.aborted)post({type:"desktop.transcript",requestId:cmd.requestId,text:result.text});
         }
       } catch (error) {
-        if (!controller.signal.aborted) post({type:"desktop.media.error",requestId:cmd.requestId,
-          message:signal.aborted?"Speech request timed out.":error instanceof Error?error.message:"Speech request failed."});
+        if(!signal.aborted)post({type:"desktop.media.error",requestId:cmd.requestId,
+          message:error instanceof Error&&error.name==="Error"?error.message:"Speech request failed."});
       } finally { if (media?.id===cmd.requestId) media=null; }
       return;
     }

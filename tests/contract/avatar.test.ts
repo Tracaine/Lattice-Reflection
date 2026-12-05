@@ -18,19 +18,19 @@ describe("original demo rig", () => {
     });
     expect(new Set(shapes).size).toBe(6);
     expect(rig.eyes[0]!.scale.y).toBeLessThan(.004);
-    expect(createHash("sha256").update("pip-v1").digest("hex")).toBe(demoManifest.sha256);
+    expect(createHash("sha256").update("pip-v2").digest("hex")).toBe(demoManifest.sha256);
     rig.dispose();
   });
 
   it("reports actual capabilities, fences stale intent, and neutralizes after context loss", async () => {
     const stage = new DemoAvatar();
     const capabilities = await stage.prepare(demoManifest, new AbortController().signal);
-    expect(capabilities.activities).toEqual(["none"]);
+    expect(capabilities.activities).toEqual(["none", "phone", "typing", "dance"]);
     await stage.activate(1);
     stage.setDesired(1, desired);
     stage.tick(performance.now());
     expect(stage.report()).toMatchObject({ actualBase: "listening", appliedRevision: 3, actualActivity: "none", emotion: "happy" });
-    expect(stage.report().outcomes[0]?.result).toBe("unsupported");
+    expect(stage.report().outcomes[0]?.result).toBe("suppressed");
     stage.setDesired(1, { ...desired, base: "thinking", revision: 2 });
     stage.tick(performance.now() + 2000);
     expect(stage.report()).toMatchObject({ actualBase: "listening", emotion: "neutral" });

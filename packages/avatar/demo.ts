@@ -1,16 +1,16 @@
 import { VRMHumanoid } from "@pixiv/three-vrm";
-import { Group, Mesh, MeshStandardMaterial, SphereGeometry } from "three";
+import { BoxGeometry, Group, Mesh, MeshStandardMaterial, SphereGeometry } from "three";
 import type { AvatarManifest, MouthShape } from "../contracts/avatar-speech";
 
 export const demoManifest: AvatarManifest = {
   schemaVersion: 1, id: "10000000-0000-4000-8000-000000000061", name: "Pip",
   format: "builtin_demo", modelPath: null,
-  sha256: "f9f829821256dfb5612a0f6b6b65bef7c91ea02edec04b1d408d440f597502a7",
+  sha256: "fa57d5f9de1e472c40a7a32bcf40ba5527b552166ee63d1599f35a4b3f254e10",
   attribution: { authors: ["Open Companion contributors"], licenseName: "CC0-1.0",
     licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/", sourceUrl: null },
   expressionMap: { sil: "sil", aa: "aa", ih: "ih", ou: "ou", ee: "ee", oh: "oh", blink: "blink", neutral: "neutral", happy: "happy", surprised: "surprised" },
   clips: [], camera: { framing: "waist_up", distanceScale: 1, targetHeightRatio: 0.72 },
-  props: [], extras: { source: "original procedural rig, pip-v1", hashOf: "pip-v1" },
+  props: [{ id: "phone", kind: "builtin_phone", hand: "right", position: [0, -.067, .02], rotation: [0, 0, 0, 1], scale: 1 }], extras: { source: "original procedural rig, pip-v2", hashOf: "pip-v2" },
 };
 
 export const mouthShapes = ["sil", "aa", "ih", "ou", "ee", "oh"] as const;
@@ -66,6 +66,11 @@ export function createDemoRig() {
   };
   const left = limb(1);
   const right = limb(-1);
+  const phoneGeometry = new BoxGeometry(.10, .17, .016);
+  const phone = new Mesh(phoneGeometry, ink);
+  phone.position.set(0, -.067, .02);
+  phone.visible = false;
+  right.hand.node.add(phone);
   root.updateMatrixWorld(true);
   const humanoid = new VRMHumanoid({
     hips, spine, head, leftUpperArm: left.upperArm, leftLowerArm: left.lowerArm, leftHand: left.hand,
@@ -75,7 +80,7 @@ export function createDemoRig() {
   });
   const materials = [coat, face, ink, gold];
   return {
-    root, humanoid, eyes, mouth, geometry, materials,
+    root, humanoid, eyes, mouth, geometry, materials, phone,
     expression(shape: MouthShape, weight: number, blink: number) {
       const [x, y] = mouthTargets[shape];
       mouth.scale.x = .10 + (x - .10) * weight;
@@ -85,6 +90,7 @@ export function createDemoRig() {
     dispose() {
       root.removeFromParent();
       geometry.dispose();
+      phoneGeometry.dispose();
       for (const material of materials) material.dispose();
     },
   };

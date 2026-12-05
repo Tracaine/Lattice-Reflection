@@ -2,6 +2,10 @@ import { AmbientLight, Color, DirectionalLight, PerspectiveCamera, Scene, WebGLR
 import type { AvatarCapabilities, AvatarManifest, AvatarRuntime, DesiredVisual, MouthShape, SpeechTiming, VisualReport } from "../contracts/avatar-speech";
 import { createDemoRig, demoManifest, mouthShapes } from "./demo";
 
+import { mixVisual } from "./mixer";
+
+const procedural = { activities: ["none", "phone", "typing", "dance"], gestures: ["nod", "wave"] } as const;
+
 type Rig = ReturnType<typeof createDemoRig>;
 export class DemoAvatar implements AvatarRuntime {
   private prepared: { rig: Rig; manifest: AvatarManifest } | null = null;
@@ -9,6 +13,8 @@ export class DemoAvatar implements AvatarRuntime {
   private epoch = 0;
   private desired: DesiredVisual | null = null;
   private receivedAt = 0;
+  private caps: AvatarCapabilities | null = null;
+  private gestureClock: { id: string; at: number; until: number } | null = null;
   private lost = false;
   private disposed = false;
   private latest: VisualReport = this.neutral();
@@ -30,11 +36,12 @@ export class DemoAvatar implements AvatarRuntime {
     const rig = createDemoRig();
     this.prepared?.rig.dispose();
     this.prepared = { rig, manifest };
-    return {
-      avatarId: manifest.id, humanoid: true,
-      expressions: Object.keys(demoManifest.expressionMap),
-      mouthShapes: [...mouthShapes], gaze: true, activities: ["none"], gestures: [], customClipIds: [],
-    };
+    return this.capabilities(manifest.id);
+  }
+
+  private capabilities(avatarId: string): AvatarCapabilities {
+    return { avatarId, humanoid: true, expressions: Object.keys(demoManifest.expressionMap),
+      mouthShapes: [...mouthShapes], gaze: true, activities: [...procedural.activities], gestures: [...procedural.gestures], customClipIds: [] };
   }
 
   async activate(epoch: number): Promise<void> {
@@ -43,6 +50,7 @@ export class DemoAvatar implements AvatarRuntime {
     this.prepared = null;
     this.active?.dispose();
     this.active = candidate.rig;
+    this.caps = this.capabilities(candidate.manifest.id);
     this.scene.add(candidate.rig.root);
     const { framing, targetHeightRatio, distanceScale } = candidate.manifest.camera;
     const fullBody = framing === "full_body";
@@ -57,6 +65,10 @@ export class DemoAvatar implements AvatarRuntime {
     if (!this.active || this.lost || epoch !== this.epoch || desired.revision <= (this.desired?.revision ?? -1)) return;
     this.desired = structuredClone(desired);
     this.receivedAt = performance.now();
+    const gesture = desired.gesture;
+    if (gesture && this.gestureClock?.id !== gesture.id) {
+      this.gestureClock = { id: gesture.id, at: this.receivedAt, until: this.receivedAt + gesture.ttlMs };
+    }
   }
 
   // WRK-006 binds speech timing to actual playback. Timing alone cannot advance the rig.
@@ -68,6 +80,8 @@ export class DemoAvatar implements AvatarRuntime {
     if (epoch <= this.epoch) return;
     this.epoch = epoch;
     this.desired = null;
+    this.gestureClock = null;
+    if (this.active) this.active.phone.visible = false;
     this.latest = this.neutral();
     this.active?.humanoid.resetNormalizedPose();
     this.active?.humanoid.update();
@@ -86,30 +100,60 @@ export class DemoAvatar implements AvatarRuntime {
     const elapsed = now - this.receivedAt;
     const reduced = desired?.reducedMotion ?? false;
     const base = desired?.base ?? "idle";
-    const emotionRequested = desired?.emotion.name ?? "neutral";
-    const expired = !!desired && elapsed >= desired.emotion.ttlMs;
-    const emotion = expired || (emotionRequested !== "happy" && emotionRequested !== "surprised") ? "neutral" : emotionRequested;
+    const speaking = preview?.speaking ?? false;
+    const report = desired && this.caps ? mixVisual(desired, this.caps, elapsed, speaking) : this.neutral();
+    const gesture = this.gestureClock;
+    if (desired?.gesture && gesture && now >= gesture.until) {
+      report.outcomes = report.outcomes.map(o => o.feature === "gesture" ? { ...o, result: "expired" } : o);
+    }
+    const emotion = report.emotion;
     rig.humanoid.resetNormalizedPose();
     const head = rig.humanoid.getNormalizedBoneNode("head")!;
     const spine = rig.humanoid.getNormalizedBoneNode("spine")!;
     spine.rotation.x = reduced ? 0 : .018 * Math.sin(now / 680);
     head.rotation.x = reduced ? 0 : base === "listening" ? -.10 : base === "thinking" ? .10 : .025 * Math.sin(now / 840);
     head.rotation.y = desired?.gaze === "away" ? .22 : 0;
+    const activity = report.actualActivity;
+    const phase = Math.min(1, Math.max(0, elapsed / 150));
+    const blend = phase * phase * (3 - 2 * phase);
+    const right = rig.humanoid.getNormalizedBoneNode("rightUpperArm")!;
+    const rightElbow = rig.humanoid.getNormalizedBoneNode("rightLowerArm")!;
+    const left = rig.humanoid.getNormalizedBoneNode("leftUpperArm")!;
+    const leftElbow = rig.humanoid.getNormalizedBoneNode("leftLowerArm")!;
+    rig.phone.visible = activity === "phone" || activity === "typing";
+    if (activity === "phone") {
+      right.rotation.z = -.85 * blend;
+      rightElbow.rotation.z = -1.35 * blend;
+      if (desired?.gaze === "auto" || desired?.gaze === "phone") head.rotation.z = -.13 * blend;
+    } else if (activity === "typing") {
+      right.rotation.x = -1.15 * blend;
+      left.rotation.x = -1.10 * blend;
+      rightElbow.rotation.x = -.28 * blend;
+      leftElbow.rotation.x = (-.28 + .10 * Math.sin(now / 90)) * blend;
+      if (desired?.gaze === "auto" || desired?.gaze === "phone") head.rotation.x = .25 * blend;
+    } else if (activity === "dance") {
+      const beat = Math.sin(now / 200) * blend;
+      spine.rotation.z = .18 * beat;
+      right.rotation.z = -(.8 * blend + .25 * beat);
+      left.rotation.z = .8 * blend - .25 * beat;
+      rig.humanoid.getNormalizedBoneNode("leftUpperLeg")!.rotation.x = .19 * beat;
+      rig.humanoid.getNormalizedBoneNode("rightUpperLeg")!.rotation.x = -.19 * beat;
+    } else if (speaking && !reduced && base !== "listening") {
+      left.rotation.x = .065 * Math.sin(now / 340);
+    }
+    if (gesture && report.outcomes.some(o => o.feature === "gesture" && o.result === "applied")) {
+      const progress = Math.min(1, Math.max(0, (now - gesture.at) / (gesture.until - gesture.at)));
+      const envelope = Math.sin(progress * Math.PI);
+      if (desired?.gesture?.name === "nod") head.rotation.x += .28 * envelope;
+      else { right.rotation.z -= 1.2 * envelope; rightElbow.rotation.z -= (.5 + .3 * Math.sin(progress * Math.PI * 6)) * envelope; }
+    }
     rig.humanoid.update();
     const cycle = Math.floor(now / 4200);
     const blinkCenter = 3000 + (cycle * 137 % 800);
     const blink = reduced ? 0 : Math.max(0, 1 - Math.abs(now % 4200 - blinkCenter) / 80);
     rig.expression(preview?.shape ?? (emotion === "happy" ? "ee" : emotion === "surprised" ? "oh" : "sil"),
       preview ? preview.weight ?? 1 : desired?.emotion.weight ?? 0, preview?.blink ? 1 : blink);
-    this.latest = {
-      appliedRevision: desired?.revision ?? 0, actualBase: base, actualActivity: "none", speaking: preview?.speaking ?? false, emotion,
-      outcomes: desired ? [
-        { feature: "activity", result: desired.activity.kind === "none" ? "applied" : "unsupported", detail: desired.activity.kind },
-        { feature: "emotion", result: emotionRequested === "neutral" ? "applied" : expired ? "expired" : emotion === "neutral" ? "unsupported" : "applied", detail: emotionRequested },
-        { feature: "gaze", result: desired.gaze === "phone" ? "unsupported" : "applied", detail: desired.gaze },
-        ...(desired.gesture ? [{ feature: "gesture" as const, result: "unsupported" as const, detail: desired.gesture.name }] : []),
-      ] : [],
-    };
+    this.latest = { ...report, actualBase: base, speaking };
   }
 
   private neutral(): VisualReport {

@@ -20,6 +20,15 @@ microphone, or avatar file. Nothing is sent to a provider unless you configure o
    know whether the mouth looked in sync and what happened on any failed step.
    An error message or a screenshot is enough. No code or terminal needed.
 
+## Optional: offline motion test
+
+Open **Activity diagnostics** beneath the avatar. Try **Channel connected**
+(first, it should stay idle), **Incoming message** (phone), **Reply processing**
+(typing), then **Reply sent** (phone, then idle). You can try **dance** during
+speech, and **Stop** clears the pose and voice. The activity readout reports
+what rendered. These controls do not send messages, generate replies, or
+call a provider. Pip supports the demonstration poses; imported rigs may not.
+
 ## Optional: OpenRouter Free for development
 
 In **Provider keys**, save your key under **OpenRouter dialogue**. Under

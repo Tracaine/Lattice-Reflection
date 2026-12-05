@@ -1,18 +1,20 @@
 import type { MouthShape } from "../contracts/avatar-speech";
 import { openPlayback } from "./playback";
+import { fixtureMouthWeight } from "../speech/mock";
+export { hasMockUtterance, mockSpeech } from "../speech/mock";
 import type { Lane } from "./clock";
 
 export type Face = { shape:MouthShape; weight:number; speaking:boolean };
 export const neutralFace:Face = {shape:"sil",weight:0,speaking:false};
 export function estimateFace(pcm:ArrayBuffer,offset:number):Face {
+  if(pcm.byteLength%2 || !Number.isFinite(offset) || offset<0)return neutralFace;
   const view=new DataView(pcm);
   const total=pcm.byteLength/2;
   let sum=0,n=0;
-  for(let i=Math.floor(offset);i<Math.min(total,offset+360);i+=6){const v=view.getInt16(i*2,true)/32768;sum+=v*v;n++;}
+  for(let i=Math.max(0,Math.floor(offset));i<Math.min(total,offset+480);i++){const v=view.getInt16(i*2,true)/32768;sum+=v*v;n++;}
   const power=n?Math.sqrt(sum/n):0;
-  if(power<.012)return {...neutralFace,speaking:true};
-  const shapes:MouthShape[]=["aa","ih","oh","ee","ou"];
-  return {shape:shapes[Math.floor(offset/2100)%shapes.length]!,weight:Math.min(1,power*7),speaking:true};
+  if(power<.015)return {...neutralFace,speaking:true};
+  return {shape:"aa",weight:Math.min(.7,(power-.015)*.7/.135),speaking:true};
 }
 
 export class DialogueAudio {
@@ -40,14 +42,14 @@ export class DialogueAudio {
     if(clear)this.show("");
   }
   close(){this.stop(false);if(this.context&&this.context.state!=="closed")void this.context.close().catch(()=>{});}
-  async play(pcm:ArrayBuffer,lane:Lane, diagnosticLabel:string){
+  async play(pcm:ArrayBuffer,lane:Lane, diagnosticLabel:string, fixture=false){
     this.stop(false);
     const serial=this.serial;
     const context=this.context;
     if(!context||context.state!=="running") {this.show("Click Enable voice to hear replies.");return;}
     if(this.muted)return;
     if(!pcm.byteLength||pcm.byteLength%2){this.show("Invalid speech audio.");return;}
-    let offset=0,chunk=0,ended=false;
+    let offset=0,chunk=0,ended=false,previous=0,weight=0;
     const total=pcm.byteLength/2;
     try {
       const node=await openPlayback(context,report=>{
@@ -56,9 +58,13 @@ export class DialogueAudio {
           this.stop(false);this.show(report.error?.message??(report.state==="completed"?"Voice ready":"Voice stopped"));return;
         }
         if((report.state==="playing"||report.state==="draining")&&!this.muted){
-          this.face=estimateFace(pcm,report.playedSamples);
+          const target=fixture?fixtureMouthWeight(report.playedSamples):estimateFace(pcm,report.playedSamples).weight;
+          const elapsed=Math.max(0,report.playedSamples-previous)/24;
+          previous=report.playedSamples;
+          weight+= (target-weight)*(1-Math.exp(-elapsed/(target>weight?40:80)));
+          this.face={shape:weight>.005?"aa":"sil",weight,speaking:true};
           this.show(diagnosticLabel);
-        }else this.face=neutralFace;
+        }else { this.face=neutralFace; weight=0; previous=report.playedSamples; }
         if(ended||!this.node)return;
         while(offset<total){
           const count=Math.min(480,total-offset);

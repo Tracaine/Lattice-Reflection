@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import type { DesiredVisual, MouthShape } from "../../contracts/avatar-speech";
+import type { DesiredVisual, MouthShape, VisualReport } from "../../contracts/avatar-speech";
 import { demoManifest, mouthShapes } from "../../avatar/demo";
 import { loadImported } from "../../avatar/imported";
 import type { Face } from "../../audio/dialogue";
 import { DemoAvatar, makeRenderer } from "../../avatar/runtime";
 
-export function Stage({avatar,face,desired}:{
-  avatar:ArrayBuffer|null; face:()=>Face; desired:DesiredVisual|null;
+export function Stage({avatar,face,desired,epoch,onReport}:{
+  avatar:ArrayBuffer|null; face:()=>Face; desired:DesiredVisual|null; epoch:number;
+  onReport:(epoch:number,report:VisualReport)=>void;
 }) {
-  const inputs = useRef({face,desired});
-  inputs.current={face,desired};
+  const inputs = useRef({face,desired,epoch,onReport});
+  inputs.current={face,desired,epoch,onReport};
   const canvas = useRef<HTMLCanvasElement>(null);
   const preview = useRef({ shape: "sil" as MouthShape, blink: false });
   const samples = useRef<number[] | null>(null);
@@ -27,6 +28,7 @@ export function Stage({avatar,face,desired}:{
     let imported:Awaited<ReturnType<typeof loadImported>> | undefined;
     let lastFrame = 0;
     let lost = false;
+    let lastReport = "";
     const resize = () => {
       const width = Math.max(1, surface.clientWidth);
       const height = Math.max(1, surface.clientHeight);
@@ -38,6 +40,11 @@ export function Stage({avatar,face,desired}:{
       event.preventDefault();
       lost = true;
       runtime.contextLost();
+      delete surface.dataset.speaking;
+      delete surface.dataset.activity;
+      const current = inputs.current;
+      current.onReport(current.epoch, { ...runtime.report(), appliedRevision: current.desired?.revision ?? 0,
+        outcomes: [{ feature: "activity", result: "failed", detail: "Graphics context lost" }] });
       cancelAnimationFrame(request);
       samples.current = null;
       setReady(false);
@@ -56,7 +63,8 @@ export function Stage({avatar,face,desired}:{
         resize();
         const capabilities = await runtime.prepare(demoManifest, controller.signal);
         if (controller.signal.aborted || lost) return;
-        await runtime.activate(generation + 1);
+        let rigEpoch = inputs.current.epoch;
+        await runtime.activate(rigEpoch);
         if (controller.signal.aborted || lost) return;
         let name = `${demoManifest.name} · built-in demonstration avatar`;
         if (avatar) {
@@ -71,12 +79,17 @@ export function Stage({avatar,face,desired}:{
               ` · ${candidate.available.length-1} mouth targets`;
           } catch { name="VRM could not render. Showing Pip instead."; }
         }
-        const epoch=generation+1;
         setReady(true);
         setStatus(name);
         const frame = (time: number) => {
-          if(inputs.current.desired)runtime.setDesired(epoch,inputs.current.desired);
-          const f=inputs.current.face();
+          const current = inputs.current;
+          if (current.epoch !== rigEpoch) {
+            rigEpoch = current.epoch;
+            runtime.reset(rigEpoch);
+            lastReport = "";
+          }
+          if(current.desired)runtime.setDesired(rigEpoch, current.desired);
+          const f=current.face();
           const face = f.speaking ? {...f,blink:false} : preview.current.shape!=="sil"||preview.current.blink ? {...preview.current,weight:1} : undefined;
           runtime.tick(time,face);
           if(imported){
@@ -86,8 +99,25 @@ export function Stage({avatar,face,desired}:{
             const blink=Math.max(0,1-Math.abs(time%4300-3400)/85);
             imported.apply(face?.shape??"sil",face?.weight??0,preview.current.blink?1:blink,lastFrame?Math.min(.05,(time-lastFrame)/1000):0);
           }
-          surface.dataset.speaking=f.speaking?"true":"false";
           renderer!.render(runtime.scene, runtime.camera);
+          const report = runtime.report();
+          if (imported && current.desired) {
+            // Imported rigs currently implement posture and supported mouth targets only.
+            report.actualActivity = "none";
+            report.emotion = "neutral";
+            report.outcomes = report.outcomes.map(outcome => outcome.result === "applied" &&
+              (outcome.feature === "gesture" || outcome.feature === "activity" && outcome.detail !== "none" ||
+                outcome.feature === "emotion" && outcome.detail !== "neutral" ||
+                outcome.feature === "gaze" && !["auto", "camera"].includes(outcome.detail))
+              ? {...outcome, result:"unsupported"} : outcome);
+          }
+          surface.dataset.speaking=f.speaking?"true":"false";
+          surface.dataset.activity=report.actualActivity;
+          const signature = JSON.stringify(report);
+          if (signature !== lastReport) {
+            lastReport = signature;
+            current.onReport(rigEpoch, report);
+          }
           const timings = samples.current;
           if (timings && lastFrame) {
             timings.push(time - lastFrame);

@@ -50,6 +50,7 @@ const routeFor = (id: string) => {
 const id = z.uuidv4();
 const op = z.discriminatedUnion("op", [
   z.strictObject({op:z.literal("load")}),
+  z.strictObject({op:z.literal("visual.simulate"), event:z.enum(["connected","incoming","reply_processing","reply_sent"])}),
   z.strictObject({op:z.literal("select"), characterId:id}),
   z.strictObject({op:z.literal("profile"), name:z.string().trim().min(1).max(80), biography:z.string().max(6000), instructions:z.string().max(12000), settings:routeSchema}),
   z.strictObject({op:z.literal("memory.put"), id:id, text:z.string().trim().min(1).max(2000)}),
@@ -121,6 +122,7 @@ process.parentPort.on("message", event => {
     const charIndex = config.characters.findIndex(item=>item.id===session.selected);
     const current = scopeAt(charIndex);
     if (cmd.op === "load") { management(); return; }
+    if (cmd.op === "visual.simulate") { session.simulateChannel(cmd.event); return; }
     if (cmd.op === "select") {
       const index = config.characters.findIndex(item=>item.id===cmd.characterId);
       if (index < 0) throw new Error("Unknown character.");
@@ -189,7 +191,8 @@ process.parentPort.on("message", event => {
     if (ready) {
       if (message.data?.type === "desktop.management") {
         void manage(message.data.body).catch(() => post({type:"desktop.error",message:"The requested local operation could not be completed."}));
-      } else void session.receive(message.data);
+      } else if (message.data?.kind === "visual.report") session.visualReport(message.data);
+      else void session.receive(message.data);
       return;
     }
     const result = hello.safeParse(message.data);

@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import type { CompanionCommand, CompanionEvent, Hello, Snapshot, Welcome } from "../../contracts/companion";
+import type { CommandBodies, CompanionCommand, CompanionEvent, Hello, Snapshot, Welcome, RendererReport } from "../../contracts/companion";
 import type { MessageView } from "../../contracts/common";
 import type { CharacterProfile } from "../../contracts/management";
 import type { CredentialReply, ProviderSlot } from "../../contracts/credentials";
 import { OPENROUTER_FREE_MODEL, OPENROUTER_FREE_PRESET } from "../../contracts/dialogue";
 import { ProviderKeys } from "../settings/ProviderKeys";
-import type { DesiredVisual } from "../../contracts/avatar-speech";
+import type { Activity, DesiredVisual, VisualReport } from "../../contracts/avatar-speech";
 import { parseEvent } from "../../contracts/validation";
-import { DialogueAudio, neutralFace } from "../../audio/dialogue";
+import { DialogueAudio, neutralFace, hasMockUtterance, mockSpeech } from "../../audio/dialogue";
 import { Stage } from "../stage/Stage";
 import { AudioDiagnostic } from "../stage/AudioDiagnostic";
 
@@ -53,6 +53,8 @@ export function Chat() {
   const [voiceStatus,setVoiceStatus]=useState("");
   const [ready,setReady]=useState(false);
   const [state,setState]=useState<DesktopState|null>(null);
+  const [epoch,setEpoch]=useState(1);
+  const [actualVisual,setActualVisual]=useState<VisualReport|null>(null);
   const [desired,setDesired]=useState<DesiredVisual|null>(null);
   const [volume,setVolume]=useState(.72);
   const [audioOn,setAudioOn]=useState(false);
@@ -65,11 +67,13 @@ export function Chat() {
   const [editMemory,setEditMemory]=useState<string|null>(null);
   const [saveNote,setSaveNote]=useState("");
   const wire=useRef<Wire|null>(null);
+  const reportSeq=useRef(0);
+  const inputCommandId=useRef<string|null>(null);
   const stateRef=useRef<DesktopState|null>(null);
   const capture=useRef<{stop:(submit:boolean)=>void}|null>(null);
   const audio=useRef<DialogueAudio|null>(null);
   const audioEnabled=useRef(false);
-  const request=useRef<{id:string;lane:Parameters<DialogueAudio["play"]>[1]}|null>(null);
+  const request=useRef<{id:string;lane:Parameters<DialogueAudio["play"]>[1];controller:AbortController}|null>(null);
   const dictation=useRef<string|null>(null);
   const lastTurn=useRef("");
   const transcript=useRef<HTMLOListElement>(null);
@@ -78,20 +82,25 @@ export function Chat() {
   const manage=(body:Record<string,unknown>)=>wire.current?.port.postMessage({type:"desktop.management",body});
 
   function stopVoice(){
-    if(request.current)manage({op:"speech.cancel",requestId:request.current.id});
+    if(request.current){request.current.controller.abort();manage({op:"speech.cancel",requestId:request.current.id});}
     request.current=null;
     audio.current?.stop();
   }
-  function command(kind:"input.submit"|"turn.interrupt", text="") {
+  function command<K extends keyof CommandBodies>(kind:K, body:CommandBodies[K]) {
     const w=wire.current;if(!w)return;
-    const fields = {
-      protocol:"companion" as const, version:1 as const, sessionId:w.welcome.sessionId,commandId:crypto.randomUUID(),
+    const commandId = crypto.randomUUID();
+    if(kind==="input.submit")inputCommandId.current=commandId;
+    w.port.postMessage({
+      protocol:"companion", version:1, sessionId:w.welcome.sessionId, commandId, kind, body,
       scope:{characterId:w.snapshot.characterId,conversationId:w.snapshot.conversationId,expectedEpoch:w.snapshot.epoch},
-    };
-    const c:CompanionCommand=kind==="input.submit"?
-      {...fields,kind,body:{text,clientInputId:crypto.randomUUID(),source:"desktop_text"}}:
-      {...fields,kind,body:{reason:"stop_button"}};
-    w.port.postMessage(c);
+    });
+  }
+  function reportVisual(observedEpoch:number, body:VisualReport) {
+    const w=wire.current;
+    if(!w||observedEpoch!==w.snapshot.epoch||!w.snapshot.characterId)return;
+    setActualVisual(body);
+    w.port.postMessage({ protocol:"companion", version:1, kind:"visual.report", sessionId:w.welcome.sessionId,
+      epoch:observedEpoch, characterId:w.snapshot.characterId, reportSeq:++reportSeq.current, body } satisfies RendererReport);
   }
   useEffect(()=>{
     const player=new DialogueAudio(setVoiceStatus);
@@ -134,15 +143,19 @@ export function Chat() {
     };
     const receive=(event:CompanionEvent)=>{
       if(event.kind==="state.snapshot"&&welcome&&port){
+        if(wire.current && wire.current.snapshot.epoch!==event.body.epoch)stopVoice();
         wire.current={welcome,port,snapshot:event.body};
+        setEpoch(event.body.epoch);setActualVisual(event.body.actualVisual);
         setReady(true);setMessages(event.body.transcriptTail);setPending(Boolean(event.body.activeTurn));setDesired(event.body.desiredVisual);
       }
       if(event.kind==="presentation.reset"){
         if(wire.current)wire.current.snapshot.epoch=event.body.epoch;
+        setEpoch(event.body.epoch);setActualVisual(null);
         stopVoice();setDesired(event.body.desiredVisual);
       }
       if(event.kind==="visual.desired")setDesired(event.body);
-      if(event.kind==="command.result"){
+      if(event.kind==="command.result"&&event.body.commandId===inputCommandId.current){
+        inputCommandId.current=null;
         if(event.body.status==="accepted")setDraft("");
         else {setPending(false);setProblem(event.body.error?.message??"Input rejected.");}
       }
@@ -162,13 +175,18 @@ export function Chat() {
         if(audioEnabled.current&&current&&f.outcome==="completed"&&event.turnId&&event.characterId&&event.conversationId){
           const id=crypto.randomUUID();
           const lane={sessionId:event.sessionId,epoch:event.epoch,turnId:event.turnId,characterId:event.characterId,conversationId:event.conversationId,utteranceId:id};
-          request.current={id,lane};
+          const controller=new AbortController();
+          request.current={id,lane,controller};
           if(current.settings.speech){
             setVoiceStatus("Preparing speech…");
             manage({op:"speech",messageId:f.messageId,requestId:id});
-          } else if (current.settings.kind==="mock"&&f.text==="Hello. This is an offline mock reply.") {
-            void fetch("./mock.pcm").then(response=>{if(!response.ok)throw new Error();return response.arrayBuffer();})
-              .then(pcm=>{if(request.current?.id===id)void player.play(pcm,lane,"Speaking · offline fixture");})
+          } else if (current.settings.kind==="mock"&&hasMockUtterance(f.text)) {
+            void fetch("./mock.pcm",{signal:controller.signal})
+              .then(response=>{if(!response.ok)throw new Error();return response.arrayBuffer();})
+              .then(pcm=>{
+                if(pcm.byteLength!==mockSpeech.sampleCount*2)throw new Error();
+                if(request.current?.id===id)void player.play(pcm,lane,"Speaking · offline fixture",true);
+              })
               .catch(()=>{if(request.current?.id===id)setVoiceStatus("The bundled speech fixture could not load.");});
           }
         }
@@ -203,7 +221,7 @@ export function Chat() {
     window.addEventListener("message",onHost);window.companionHost.connect();
     const loseFocus=()=>capture.current?.stop(false);
     window.addEventListener("blur",loseFocus);
-    return()=>{disposed=true;capture.current?.stop(false);window.removeEventListener("blur",loseFocus);window.removeEventListener("message",onHost);port?.close();player.close();audio.current=null;wire.current=null;};
+    return()=>{disposed=true;capture.current?.stop(false);window.removeEventListener("blur",loseFocus);window.removeEventListener("message",onHost);request.current?.controller.abort();port?.close();player.close();audio.current=null;wire.current=null;};
   },[]);
   useEffect(()=>{if(transcript.current)transcript.current.scrollTop=transcript.current.scrollHeight;},[messages]);
   useEffect(()=>{audio.current?.volume(!audioOn,volume);},[audioOn,volume]);
@@ -236,7 +254,12 @@ export function Chat() {
     let released:boolean|null=null,recorder:MediaRecorder|null=null,timer=0;
     let stream:MediaStream|undefined;
     const tracksOff=()=>stream?.getTracks().forEach(t=>t.stop());
-    const finish=()=>{if(capture.current===active){capture.current=null;setRecording(false);}};
+    const captureId=crypto.randomUUID();
+    const finish=()=>{if(capture.current===active){
+      capture.current=null;setRecording(false);
+      // End the visual capture lease; transcription has its own request lifecycle.
+      command("input.capture",{captureId,action:"cancel",totalSamples:null});
+    }};
     const active={stop(submit:boolean){
       if(released!==null&&!submit)released=false;
       if(released!==null){if(!submit)setVoiceStatus("Microphone cancelled");return;}
@@ -246,6 +269,7 @@ export function Chat() {
       else {tracksOff();finish();setVoiceStatus(submit?"No audio recorded.":"Microphone cancelled");}
     }};
     capture.current=active;
+    command("input.capture",{captureId,action:"start",totalSamples:null});
     setRecording(true);stopVoice();setVoiceStatus("Opening microphone…");
     try{
       stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
@@ -280,20 +304,33 @@ export function Chat() {
   const selected=state?.profiles.find(profile=>profile.id===state.selected);
   const send=()=>{
     if(!ready||pending||recording||!draft.trim()||!draft.isWellFormed())return;
-    stopVoice();setProblem("");setPending(true);command("input.submit",draft);
+    stopVoice();setProblem("");setPending(true);command("input.submit",{text:draft,clientInputId:crypto.randomUUID(),source:"desktop_text"});
   };
   return <div className="desktop-layout">
     <aside>
       <p className="eyebrow">LATTICE REFLECTION</p>
-      <Stage avatar={avatar} desired={desired} face={()=>audio.current?.face??neutralFace}/>
+      <Stage key={selected?.id} avatar={avatar} desired={desired} epoch={epoch} onReport={reportVisual}
+        face={()=>audio.current?.face??neutralFace}/>
       <div className="stage controls">
         <div className="row"><button onClick={toggleAudio}>{audioOn?"Mute voice":"Enable voice"}</button>
-        <button onClick={()=>{stopVoice();cancelCapture();if(pending)command("turn.interrupt");}}>Stop</button></div>
+        <button onClick={()=>{stopVoice();cancelCapture();command("turn.interrupt",{reason:"stop_button"});}}>Stop</button></div>
         <label>Voice volume <input type="range" min="0" max="1" step=".05" value={volume} onChange={e=>setVolume(Number(e.target.value))}/></label>
         <output aria-live="polite">{voiceStatus}</output>
         <div className="row"><button disabled={!selected} onClick={()=>void changeAvatar("choose")}>Import VRM</button>
         <button disabled={!selected||!avatar} onClick={()=>void changeAvatar("clear")}>Use Pip</button></div>
         <AudioDiagnostic/>
+        <details><summary>Activity diagnostics</summary>
+          <output aria-label="Actual avatar activity">{actualVisual
+            ? actualVisual.actualActivity === "none" ? actualVisual.actualBase : actualVisual.actualActivity
+            : "Not reported"}</output>
+          <p>Local simulation only. It won’t send a message or use a provider.</p>
+          <div className="row">{(["phone","typing","dance","none"] as Activity[]).map(activity=>
+            <button key={activity} disabled={!ready}
+              onClick={()=>command("visual.set_manual",{activity,durationMs:5000})}>{activity==="none"?"Clear pose":activity}</button>)}</div>
+          <div className="row">{([["connected","Channel connected"],["incoming","Incoming message"],["reply_processing","Reply processing"],["reply_sent","Reply sent"]] as const)
+            .map(([event,label])=><button key={event} disabled={!ready} onClick={()=>manage({op:"visual.simulate",event})}>{label}</button>)}</div>
+          <button disabled={!ready} onClick={()=>command("sync.request",{lastEventSeq:null})}>Resync session</button>
+        </details>
       </div>
     </aside>
     <main>

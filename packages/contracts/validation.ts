@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CompanionCommand, CompanionEvent } from "./companion";
+import type { CompanionCommand, CompanionEvent, RendererReport } from "./companion";
 import type { AudioFrame } from "./avatar-speech";
 import type { CaptureFrame } from "./backend";
 
@@ -95,6 +95,13 @@ const visualReport = z.object({
     detail: text(512),
   })),
 });
+const visualRendererReport = z.strictObject({
+  ...protocol, epoch, characterId: id, reportSeq: counter,
+  kind: z.literal("visual.report"), body: visualReport.refine(report => report.outcomes.length <= 4),
+});
+export function parseVisualRendererReport(input: unknown): Extract<RendererReport, {kind: "visual.report"}> {
+  return visualRendererReport.parse(input) as Extract<RendererReport, {kind: "visual.report"}>;
+}
 const capabilities = z.object({
   avatarId: id, humanoid: z.boolean(), expressions: z.array(text(512)), mouthShapes: z.array(mouth),
   gaze: z.boolean(), activities: z.array(activity), gestures: z.array(gesture), customClipIds: z.array(text(512)),

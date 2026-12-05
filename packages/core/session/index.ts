@@ -1,16 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { CompanionEvent, EventBodies, Snapshot } from "../../contracts/companion";
-import type { DesiredVisual } from "../../contracts/avatar-speech";
+import type { DesiredVisual, VisualReport } from "../../contracts/avatar-speech";
 import type { SessionBackend } from "../../contracts/backend";
 import type { ResolvedBinding } from "../../contracts/inference";
-import { matchesActiveScope, parseCommand } from "../../contracts/validation";
+import { matchesActiveScope, parseCommand, parseVisualRendererReport } from "../../contracts/validation";
 import { CompanionStore } from "../../storage";
 import { builtinMock } from "../../session-backends/builtin";
 
-const desiredVisual: DesiredVisual = {
-  revision: 1, base: "idle", activity: { kind: "none", source: "local_input", ttlMs: 0 },
-  emotion: { name: "neutral", weight: 0, ttlMs: 0 }, gaze: "auto", gesture: null, reducedMotion: false,
-};
+import { Director } from "../director";
+import { mockChannel } from "../../channels/mock";
 
 export class MockSession {
   readonly sessionId = randomUUID();
@@ -18,23 +16,78 @@ export class MockSession {
   private busy = false;
   private epoch = 1;
   private active: {turnId:string; messageId:string; controller:AbortController} | null = null;
-  private visual = desiredVisual;
+  private director: Director;
+  private visual: DesiredVisual;
+  private actualVisual: VisualReport | null = null;
+  private reportSeq = -1;
+  private disconnected = false;
+  private expiry: ReturnType<typeof setTimeout> | undefined;
+  private visualCommands = new Set<string>();
+  private captureId: string | null = null;
+  private simulatedTurn: string | null = null;
   get running() { return this.busy; }
   get selected() { return this.scope.characterId; }
 
-  private posture(base: DesiredVisual["base"], turnId: string | null = null) {
-    this.visual = {...this.visual, revision: this.visual.revision + 1, base};
-    this.emit("visual.desired", this.visual, turnId);
+  private refreshVisual(emit: boolean, turnId: string | null = null) {
+    if (this.disconnected) return;
+    const next = this.director.snapshot();
+    const changed = next.revision !== this.visual.revision;
+    this.visual = next;
+    clearTimeout(this.expiry);
+    const ttls = [next.activity.ttlMs, next.emotion.ttlMs, next.gesture?.ttlMs ?? 0].filter(n => n > 0);
+    if (ttls.length) {
+      this.expiry = setTimeout(() => this.refreshVisual(true), Math.min(...ttls));
+      this.expiry.unref();
+    }
+    if (changed) {
+      this.actualVisual = null;
+      if (emit) this.emit("visual.desired", next, turnId);
+    }
   }
 
-  disconnect() { this.active?.controller.abort(); }
+  private posture(base: DesiredVisual["base"], turnId: string | null = null) {
+    this.director.setThinking(base === "thinking");
+    this.refreshVisual(true, turnId);
+  }
+
+  private resetPresentation(reason: "switch" | "interrupt") {
+    clearTimeout(this.expiry);
+    this.epoch++;
+    this.director = new Director(this.scope.characterId, this.epoch, () => performance.now());
+    this.visual = this.director.snapshot();
+    this.actualVisual = null;
+    this.reportSeq = -1;
+    this.visualCommands.clear();
+    this.captureId = null;
+    this.simulatedTurn = null;
+    this.emit("presentation.reset", { epoch: this.epoch, reason, desiredVisual: this.visual }, this.active?.turnId);
+  }
+
+  visualReport(value: unknown) {
+    let report;
+    try { report = parseVisualRendererReport(value); } catch { return; }
+    if (report.sessionId !== this.sessionId || report.characterId !== this.scope.characterId ||
+        report.epoch !== this.epoch || report.reportSeq <= this.reportSeq ||
+        report.body.appliedRevision !== this.visual.revision) return;
+    this.reportSeq = report.reportSeq;
+    this.actualVisual = report.body;
+  }
+
+  simulateChannel(kind: "connected" | "incoming" | "reply_processing" | "reply_sent") {
+    if (kind === "incoming" || (kind === "reply_processing" && !this.simulatedTurn)) this.simulatedTurn = randomUUID();
+    if (kind === "reply_sent" && !this.simulatedTurn) return;
+    mockChannel(this.scope.characterId, () => performance.now(), event => this.director.channel(event))(
+      kind, this.simulatedTurn ?? "presence");
+    if (kind === "reply_sent") this.simulatedTurn = null;
+    this.refreshVisual(true);
+  }
+
+  disconnect() { this.disconnected = true; clearTimeout(this.expiry); this.active?.controller.abort(); }
 
   select(scope: typeof this.scope) {
     if (this.busy) throw new Error("Stop the current reply first.");
     this.scope = scope;
-    this.epoch++;
-    this.visual = {...desiredVisual, revision: this.visual.revision + 1};
-    this.emit("presentation.reset", { epoch: this.epoch, reason: "switch", desiredVisual: this.visual });
+    this.resetPresentation("switch");
     this.snapshot();
   }
 
@@ -47,7 +100,10 @@ export class MockSession {
     private readonly externalMedia?: (phase: {
       turnId:string; epoch:number; audio:import("../../contracts/avatar-speech").SpeechProviderEvent
     }) => void,
-  ) {}
+  ) {
+    this.director = new Director(scope.characterId, this.epoch, () => performance.now());
+    this.visual = this.director.snapshot();
+  }
 
   private emit<K extends keyof EventBodies>(kind: K, body: EventBodies[K], turnId: string | null = null) {
     this.send({
@@ -58,12 +114,13 @@ export class MockSession {
   }
 
   snapshot() {
+    this.refreshVisual(false);
     const { characterId, conversationId, avatarId, channelId } = this.scope;
     const transcriptTail = this.store.history(characterId, conversationId).map(({ ordinal: _, ...message }) => message);
     const body: Snapshot = {
       epoch: this.epoch, characterId, conversationId, avatarId, channelId, state: "ready",
       activeTurn: this.active ? {turnId:this.active.turnId,messageId:this.active.messageId,state:this.active.controller.signal.aborted ? "cancelling" : "running"} : null,
-      transcriptTail, desiredVisual: this.visual, actualVisual: null,
+      transcriptTail, desiredVisual: this.visual, actualVisual: this.actualVisual,
       audio: { muted: false, volume: 1, replay: false },
     };
     while (transcriptTail.reduce((total, message) => total + message.text.length, 0) > 48000 ||
@@ -93,9 +150,24 @@ export class MockSession {
     }
     if (command.kind === "turn.interrupt") {
       this.active?.controller.abort();
-      this.epoch++;
-      this.visual = {...desiredVisual, revision: this.visual.revision + 1};
-      this.emit("presentation.reset", { epoch: this.epoch, reason: "interrupt", desiredVisual: this.visual },this.active?.turnId);
+      this.resetPresentation("interrupt");
+      return;
+    }
+    if (command.kind === "visual.set_manual" || command.kind === "input.capture") {
+      if (this.visualCommands.has(command.commandId) || this.visualCommands.size >= 4096) return;
+      this.visualCommands.add(command.commandId);
+      if (command.kind === "visual.set_manual") {
+        this.director.setManual(command.body.activity, command.body.durationMs);
+      } else if (command.body.action === "start" && !this.captureId) {
+        this.captureId = command.body.captureId;
+        this.director.setLocalInput(true);
+      } else if (command.body.action !== "start" && this.captureId === command.body.captureId) {
+        this.captureId = null;
+        this.director.setLocalInput(false);
+      }
+      this.refreshVisual(true);
+      this.emit("command.result", { commandId: command.commandId, status: "accepted",
+        effect: "scheduled", turnId: null, messageId: null, error: null });
       return;
     }
     if (command.kind !== "input.submit") return reject("unsupported_capability", "Command unavailable in this desktop build.");
@@ -171,6 +243,7 @@ export class MockSession {
       } else {
         try { this.store.finish(turnId, "failed"); } catch { /* Startup recovery preserves committed text. */ }
         this.emit("system.problem", { code: "storage_failed", message: "The turn could not finish.", retryable: false, diagnosticId: randomUUID() }, turnId);
+        this.posture("idle",turnId);
         this.emit("turn.finished", { turnId, state: "failed", warnings: [] }, turnId);
       }
     } finally {

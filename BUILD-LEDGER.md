@@ -9,8 +9,8 @@ Scope: all numbered [work items](work-items/), with checkpoints on `rook/desktop
 | 003 Desktop text | [Windows text/restart](evidence/WRK-003/result.md) | OS-level denial and process-wide outbound audit |
 | 004 Avatar renderer | [Rig fixtures](evidence/WRK-004/result.md), Windows launch and human playtest | Record hardware and frame timings |
 | 005 PCM clock | [Worklet fixtures](evidence/WRK-005/result.md), simulated drift tests, user heard playback | Measure device-level timing and verify other open checks in result |
-| 006 Mock speech | Windows playtest: intelligible voice, synchronized-looking mouth, Stop cut both; fixed phrase is “Hello. This is an offline mock reply.” PCM SHA-256: `c546ca239a71e9b41f83ac50d735951151b39866573de5fac777b57cae3f101f` | Explicit segmentation/cues, generation provenance, and cancel/new input/audio failure checks. Preview currently fetches a fixed PCM asset after text final |
-| 007 Director | [Policy, renderer, and mock-channel fixtures](evidence/WRK-007/result.md) | Bind policy to session/epoch, reports/resync, local input and end-to-end desktop channel simulation |
+| 006 Mock speech | [Reproducible spoken fixture, sample-clock mouth and cancellation tests](evidence/WRK-006/result.md); earlier Windows human playtest | Full broker speech-event integration and end-to-end interruption/failure matrix |
+| 007 Director | [Policy, renderer, scoped resync and desktop mock channel](evidence/WRK-007/result.md) | Finish motion transitions and verify optional model behavior through its route |
 | 008 Characters and history | Two scoped editable characters, paging/search and persistence; switching and stop observed | Verify rapid switching, failed avatar activation retaining previous rig, and complete offline import flow |
 | 009 Gateway and routes | Mock/loopback/OpenAI/OpenRouter profiles, protected Windows keys and basic SSE fixtures | Full route precedence, validation/freezing, role bindings, full SSE matrix and export scrub |
 | 010 OpenAI chat | Chat Completions adapter and normalized provider fixtures | Check full refusal/error/usage/timeout/cancel matrix; label live unverified |
@@ -31,5 +31,5 @@ Scope: all numbered [work items](work-items/), with checkpoints on `rook/desktop
 
 Evidence for Bill's offline and OpenRouter tests comes from his December 5, 2026
 playtest. It does not establish paid voice quality, hardware performance budgets,
-or quality of the free model. Continue with WRK-006 gaps and WRK-007 wiring,
-then advance eligible recipes without waiting on unavailable live services.
+or quality of the free model. Advance WRK-008/009 next and revisit the remaining WRK-006/007 qualification
+as their related provider, speech and motion recipes land.

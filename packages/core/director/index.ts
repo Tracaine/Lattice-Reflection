@@ -135,10 +135,10 @@ export class Director {
     return {
       revision: this.revision,
       base: this.local ? "listening" : this.base,
-      activity: { kind: activity, source: activitySource, ttlMs: activity === "none" ? 0 : expires - now },
-      emotion: { name: model?.value.emotion ?? "neutral", weight: model ? 1 : 0, ttlMs: model ? model.expires - now : 0 },
+      activity: { kind: activity, source: activitySource, ttlMs: activity === "none" ? 0 : Math.ceil(expires - now) },
+      emotion: { name: model?.value.emotion ?? "neutral", weight: model ? 1 : 0, ttlMs: model ? Math.ceil(model.expires - now) : 0 },
       gaze: this.gaze,
-      gesture: gesture ? { id: gesture.id, name: gesture.name, ttlMs: gesture.expires - now } : null,
+      gesture: gesture ? { id: gesture.id, name: gesture.name, ttlMs: Math.ceil(gesture.expires - now) } : null,
       reducedMotion: !this.motion,
     };
   }

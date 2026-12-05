@@ -22,3 +22,24 @@ input, report actual visual state back, and test full resync through the app.
 Imported rigs don't have these procedural activities. Account connections,
 optional model invocation and gesture/transition refinement are not part of
 this checkpoint.
+
+## Desktop wiring checkpoint
+
+The original policy-only checkpoint passed
+[packaged Windows CI](https://github.com/Tracaine/Lattice-Reflection/actions/runs/47530958862).
+This follow-up connects the director to the desktop session, cancels its
+leases at presentation reset/character switch, binds local microphone
+activity, and reports actual rig state back through a scoped, sequenced
+renderer report. Resync carries remaining TTL and the latest matching report.
+Activity diagnostics provides manual and simulated channel controls. Those
+controls neither generate a reply nor contact a messaging account.
+Imported rigs report unsupported effects rather than borrowing Pip's report.
+
+The follow-up passed 59 local tests, typecheck, import boundaries and desktop
+bundle, including session resync, duplicate commands and reports, capture
+preemption, and epoch/character isolation. The packaged Windows E2E test
+additionally exercises the diagnostics end to end; its follow-up run is
+separate from the local result. Still open: measured transition quality and
+richer motion/crossfades, an enabled optional model route, and real messaging
+channel qualification (WRK-017). The suggestion validator remains exercised
+without making any live model calls.

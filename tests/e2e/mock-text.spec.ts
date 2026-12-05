@@ -97,10 +97,13 @@ test("speaks offline, stops the mouth, and isolates notes between characters",as
     await page.getByRole("textbox",{name:"Memory note"}).fill("Aster specific note");
     await page.getByRole("button",{name:"Save note"}).click();
     await expect(page.getByText("Aster specific note",{exact:true})).toBeVisible();
-    await page.getByLabel("Character",{exact:true}).selectOption({label:"Rowan"});
+    const character=page.getByRole("combobox",{name:"Character",exact:true});
+    await character.selectOption({label:"Rowan"});
+    await expect(character.locator("option:checked")).toHaveText("Rowan");
     await expect(page.getByText("Aster specific note",{exact:true})).toHaveCount(0);
     await expect(page.getByText("Voice and avatar check")).toHaveCount(0);
-    await page.getByLabel("Character",{exact:true}).selectOption({label:"Aster"});
+    await character.selectOption({label:"Aster"});
+    await expect(character.locator("option:checked")).toHaveText("Aster");
     await expect(page.getByText("Aster specific note",{exact:true})).toBeVisible();
     await expect(page.getByText("Voice and avatar check")).toBeVisible();
     if(process.env.REFLECTION_TEST_SCREENSHOT)await page.screenshot({path:process.env.REFLECTION_TEST_SCREENSHOT});

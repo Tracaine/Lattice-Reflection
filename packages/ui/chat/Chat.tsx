@@ -253,8 +253,8 @@ export function Chat() {
     <main>
       <header><h1>Open Companion</h1>
         <p>{state?.settings.kind==="mock"?"Offline mock conversation":`${state?.settings.kind??"Connecting"} · ${state?.settings.model??""}`}</p>
-        {state&&<label>Character <select value={state.selected} disabled={pending||recording} onChange={e=>{stopVoice();setProblem("");manage({op:"select",characterId:e.target.value});}}>
-          {state.profiles.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
+        {state&&<div className="character-picker"><label htmlFor="character-picker">Character</label> <select id="character-picker" value={state.selected} disabled={pending||recording} onChange={e=>{stopVoice();setProblem("");manage({op:"select",characterId:e.target.value});}}>
+          {state.profiles.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></div>}
       </header>
       <ol ref={transcript} aria-label="Transcript" aria-live="polite">
         {messages.map(m=><li key={m.id} data-status={m.status} data-role={m.role}><strong>{m.role==="user"?"You":selected?.name??"Companion"}</strong>

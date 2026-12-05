@@ -10,7 +10,7 @@ await Promise.all([
     absWorkingDir: workingDir,
     entryPoints: { main: "src/main.ts", broker: "src/broker.ts", preload: "src/preload.ts" },
     outdir: "dist", outExtension: { ".js": ".cjs" }, bundle: true, platform: "node",
-    target: "node24", external: ["electron", "better-sqlite3"],
+    target: "node24", external: ["electron"],
   }),
   build({
     absWorkingDir: workingDir, entryPoints: ["src/renderer.tsx"], outfile: "dist/renderer.js",
@@ -21,5 +21,6 @@ await Promise.all([
     absWorkingDir: workingDir, entryPoints: ["../../packages/audio/worklet.ts"],
     outfile: "dist/playback-worklet.js", bundle: true, platform: "browser", format: "esm",
   }),
+  copyFile(new URL("../../packages/audio/assets/mock.pcm",import.meta.url),new URL("mock.pcm",dist)),
   ...["index.html", "style.css"].map(name => copyFile(new URL("src/" + name, import.meta.url), new URL(name, dist))),
 ]);

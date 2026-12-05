@@ -79,7 +79,7 @@ export class DemoAvatar implements AvatarRuntime {
     this.latest = this.neutral();
   }
 
-  tick(now: number, preview?: { shape: MouthShape; blink: boolean }): void {
+  tick(now: number, preview?: { shape: MouthShape; blink: boolean; weight?:number; speaking?:boolean }): void {
     const rig = this.active;
     if (!rig || this.lost) return;
     const desired = this.desired;
@@ -100,9 +100,9 @@ export class DemoAvatar implements AvatarRuntime {
     const blinkCenter = 3000 + (cycle * 137 % 800);
     const blink = reduced ? 0 : Math.max(0, 1 - Math.abs(now % 4200 - blinkCenter) / 80);
     rig.expression(preview?.shape ?? (emotion === "happy" ? "ee" : emotion === "surprised" ? "oh" : "sil"),
-      preview ? 1 : desired?.emotion.weight ?? 0, preview?.blink ? 1 : blink);
+      preview ? preview.weight ?? 1 : desired?.emotion.weight ?? 0, preview?.blink ? 1 : blink);
     this.latest = {
-      appliedRevision: desired?.revision ?? 0, actualBase: base, actualActivity: "none", speaking: false, emotion,
+      appliedRevision: desired?.revision ?? 0, actualBase: base, actualActivity: "none", speaking: preview?.speaking ?? false, emotion,
       outcomes: desired ? [
         { feature: "activity", result: desired.activity.kind === "none" ? "applied" : "unsupported", detail: desired.activity.kind },
         { feature: "emotion", result: emotionRequested === "neutral" ? "applied" : expired ? "expired" : emotion === "neutral" ? "unsupported" : "applied", detail: emotionRequested },

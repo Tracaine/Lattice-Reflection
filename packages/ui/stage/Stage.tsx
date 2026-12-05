@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import type { MouthShape } from "../../contracts/avatar-speech";
+import type { DesiredVisual, MouthShape } from "../../contracts/avatar-speech";
 import { demoManifest, mouthShapes } from "../../avatar/demo";
+import { loadImported } from "../../avatar/imported";
+import type { Face } from "../../audio/dialogue";
 import { DemoAvatar, makeRenderer } from "../../avatar/runtime";
 
-export function Stage() {
+export function Stage({avatar,face,desired}:{
+  avatar:ArrayBuffer|null; face:()=>Face; desired:DesiredVisual|null;
+}) {
+  const inputs = useRef({face,desired});
+  inputs.current={face,desired};
   const canvas = useRef<HTMLCanvasElement>(null);
   const preview = useRef({ shape: "sil" as MouthShape, blink: false });
   const samples = useRef<number[] | null>(null);
@@ -18,6 +24,7 @@ export function Stage() {
     const controller = new AbortController();
     let renderer: ReturnType<typeof makeRenderer> | undefined;
     let request = 0;
+    let imported:Awaited<ReturnType<typeof loadImported>> | undefined;
     let lastFrame = 0;
     let lost = false;
     const resize = () => {
@@ -51,10 +58,35 @@ export function Stage() {
         if (controller.signal.aborted || lost) return;
         await runtime.activate(generation + 1);
         if (controller.signal.aborted || lost) return;
+        let name = `${demoManifest.name} · built-in demonstration avatar`;
+        if (avatar) {
+          try {
+            const candidate=await loadImported(avatar);
+            if(controller.signal.aborted||lost){candidate.dispose();return;}
+            imported=candidate;
+            const demo=runtime.scene.children.find(object=>object.type === "Group");
+            if(demo)demo.visible=false;
+            runtime.scene.add(candidate.vrm.scene);
+            name=candidate.info.name+(candidate.info.authors.length?" · "+candidate.info.authors.join(", "):"")+
+              ` · ${candidate.available.length-1} mouth targets`;
+          } catch { name="VRM could not render. Showing Pip instead."; }
+        }
+        const epoch=generation+1;
         setReady(true);
-        setStatus(`${demoManifest.name} · humanoid · ${capabilities.mouthShapes.length} mouth targets · blink and gaze`);
+        setStatus(name);
         const frame = (time: number) => {
-          runtime.tick(time, preview.current);
+          if(inputs.current.desired)runtime.setDesired(epoch,inputs.current.desired);
+          const f=inputs.current.face();
+          const face = f.speaking ? {...f,blink:false} : preview.current.shape!=="sil"||preview.current.blink ? {...preview.current,weight:1} : undefined;
+          runtime.tick(time,face);
+          if(imported){
+            const rx=inputs.current.desired?.base==="thinking"?.08:inputs.current.desired?.base==="listening"?-.08:0;
+            const head=imported.vrm.humanoid.getNormalizedBoneNode("head");
+            if(head)head.rotation.x=rx+.02*Math.sin(time/800);
+            const blink=Math.max(0,1-Math.abs(time%4300-3400)/85);
+            imported.apply(face?.shape??"sil",face?.weight??0,preview.current.blink?1:blink,lastFrame?Math.min(.05,(time-lastFrame)/1000):0);
+          }
+          surface.dataset.speaking=f.speaking?"true":"false";
           renderer!.render(runtime.scene, runtime.camera);
           const timings = samples.current;
           if (timings && lastFrame) {
@@ -90,15 +122,16 @@ export function Stage() {
       observer.disconnect();
       surface.removeEventListener("webglcontextlost", onLost);
       surface.removeEventListener("webglcontextrestored", onRestored);
+      imported?.dispose();
       runtime.dispose();
       renderer?.dispose();
     };
-  }, [generation]);
+  }, [generation, avatar]);
 
   return <section className="stage" aria-label="Avatar stage">
     <canvas ref={canvas} aria-label="Pip demonstration avatar" />
     <p>{status}</p>
-    <label>Mouth <select disabled={!ready} defaultValue="sil"
+    <details><summary>3D diagnostics</summary><label>Mouth <select disabled={!ready} defaultValue="sil"
       onChange={event => { preview.current.shape = event.target.value as MouthShape; }}>
       {mouthShapes.map(shape => <option key={shape}>{shape}</option>)}
     </select></label>
@@ -106,6 +139,6 @@ export function Stage() {
       onChange={event => { preview.current.blink = event.target.checked; }} /> Close eyes</label>
     <button onClick={() => { setBenchmark(""); reload(value => value + 1); }}>Reload rig</button>
     <button disabled={!ready} onClick={() => { samples.current = []; setBenchmark("Measuring 300 frames…"); }}>Measure frames</button>
-    <output>{benchmark}</output>
+    <output>{benchmark}</output></details>
   </section>;
 }

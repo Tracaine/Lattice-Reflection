@@ -1,0 +1,59 @@
+# Lattice-Reflection: Windows preview
+
+This is an unsigned portable preview for Windows 10/11 x64, not an installer.
+Keep the files together. The built-in demo needs no network, model, API key,
+microphone, or avatar file. Nothing is sent to a provider unless you configure one.
+
+1. Extract the whole ZIP to a new folder. If your download contains a second ZIP,
+   extract that too. Open the Lattice-Reflection folder and double-click
+   Lattice-Reflection.exe. If Windows blocks the launch, report the exact message;
+   don't disable security protections.
+2. In Aster's chat, click **Enable voice**, type “Reflection playtest”, then hit
+   **Send**. The scripted reply should show up in pieces. Pip should visibly move
+   its mouth while the test voice plays. The same line is spoken for each reply in
+   offline mode. It's a fixture, not a real model.
+3. Send another line and hit **Stop** while Pip is talking. Sound and mouth movement
+   should stop, while the text already on screen stays.
+4. Choose **Rowan** under Character. Aster's chat should not be there. Send Rowan a
+   line and switch back to Aster. Aster's earlier lines should still be there.
+5. Close and reopen the app, then check that both chats are still there. Let me
+   know whether the mouth looked in sync and what happened on any failed step.
+   An error message or a screenshot is enough. No code or terminal needed.
+
+## Optional: real text via LM Studio
+
+In LM Studio, load a chat model and start its local server on this Windows PC.
+In Reflection open **Character settings**, select LM Studio, enter the exact model
+ID shown by LM Studio and its local port (usually 1234), then save. The desktop
+app connects to loopback only. Enable Buffered response if your local model
+doesn't provide a usable streaming response. This replaces the scripted text,
+not the voice. Real dialogue stays silent unless separately configured for speech.
+
+## Optional: hosted providers
+
+Configure the intended provider explicitly in Character settings. The hosted
+provider receives the message, recent conversation, and matching reviewed notes.
+Cloud speech separately sends reply text for synthesis and recordings you
+explicitly make for transcription. Do not paste credentials into chat or commit
+them. Launch from a terminal with the appropriate environment variables set in
+that terminal: OPENAI_API_KEY, OPENROUTER_API_KEY, or OPENAI_SPEECH_API_KEY.
+The apps do not save these keys. Test hosted usage only if you intend to use a
+billed account.
+
+## Build from source (for developers)
+
+Use Node.js 24 and the pnpm version pinned in package.json. In the project root:
+
+    pnpm install --frozen-lockfile
+    pnpm typecheck
+    pnpm check:boundaries
+    pnpm test
+    pnpm build:test
+    pnpm --filter @open-companion/desktop start
+
+To package on Windows x64, run `node tools/package-windows.mjs` after the build.
+To test the development executable, close any other copy of the app and run
+`pnpm --filter @open-companion/desktop e2e`. The tests use temporary profiles.
+A packaged app keeps its live data under your Windows application-data folder,
+not next to the executable. The in-app database backup saves chats, profiles
+and notes, not imported avatar files. Keep copies of your original VRM assets.

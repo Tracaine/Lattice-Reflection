@@ -1,0 +1,55 @@
+export const maxAvatarBytes = 25 * 1024 * 1024;
+export function inspectVrm(bytes: ArrayBuffer) {
+  if (bytes.byteLength < 24 || bytes.byteLength > maxAvatarBytes) throw new Error("Choose a VRM file up to 25 MB.");
+  const b = new DataView(bytes);
+  if (b.getUint32(0,true)!==0x46546c67 || b.getUint32(4,true)!==2 || b.getUint32(8,true)!==bytes.byteLength ||
+      b.getUint32(16,true)!==0x4e4f534a) throw new Error("Not a binary GLB/VRM file.");
+  const length = b.getUint32(12,true);
+  if (length < 4 || length > 2_000_000 || length+28 > bytes.byteLength) throw new Error("Invalid model metadata.");
+  const doc = JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes.slice(20,20+length)));
+  const vrm = doc.extensions?.VRMC_vrm;
+  if (vrm?.specVersion!=="1.0" || !vrm.humanoid?.humanBones?.head) throw new Error("Use a VRM 1.0 humanoid, not VRM 0.x.");
+  const bin = 20+length;
+  const size = b.getUint32(bin,true);
+  if (b.getUint32(bin+4,true)!==0x004e4942 || bin+8+size!==bytes.byteLength) throw new Error("Invalid embedded model data.");
+  if (doc.buffers?.length!==1 || doc.buffers[0].byteLength>size) throw new Error("The model must use a single embedded buffer.");
+  const all = [doc];
+  let scanned=0;
+  while(all.length){
+    const item=all.pop();
+    if(typeof item!=="object" || item===null)continue;
+    if(++scanned>100000)throw new Error("The model is too complex.");
+    if(Object.hasOwn(item,"uri")) throw new Error("External or encoded file references are not allowed.");
+    for(const child of Object.values(item)) if(typeof child==="object" && child) all.push(child);
+  }
+  for(const [key,limit] of Object.entries({nodes:1024,meshes:256,images:32,materials:128,accessors:2048,bufferViews:2048,animations:0})) {
+    if(doc[key]!=null && (!Array.isArray(doc[key]) || doc[key].length>limit)) throw new Error("Model exceeds the desktop import limits ("+key+").");
+  }
+  for(const view of doc.bufferViews??[]){
+    if(view.buffer!==0 || !Number.isSafeInteger(view.byteLength) || view.byteLength<0 ||
+      !Number.isSafeInteger(view.byteOffset??0) || (view.byteOffset??0)<0 || (view.byteOffset??0)+view.byteLength>size) throw new Error("Invalid embedded buffer range.");
+  }
+  for(const accessor of doc.accessors??[]){
+    if(!Number.isInteger(accessor.count)||accessor.count<0||accessor.count>500000)throw new Error("Model geometry is too large.");
+  }
+  // Bound decoded image sizes before Three loads any textures. Only embedded PNG/JPEG.
+  for(const image of doc.images??[]){
+    const view=doc.bufferViews?.[image.bufferView];
+    if(!view)throw new Error("Missing embedded texture.");
+    const start=bin+8+(view.byteOffset??0), end=start+view.byteLength;
+    let width=0,height=0;
+    if(image.mimeType==="image/png" && end-start>=24 && b.getUint32(start)===0x89504e47 && b.getUint32(start+12)===0x49484452){
+      width=b.getUint32(start+16);height=b.getUint32(start+20);
+    } else if(image.mimeType==="image/jpeg" && end-start>=4 && b.getUint16(start)===0xffd8) {
+      let j=start+2;
+      while(j+8<end && b.getUint8(j)===255){
+        const code=b.getUint8(j+1), n=b.getUint16(j+2);
+        if([0xc0,0xc1,0xc2].includes(code)){height=b.getUint16(j+5);width=b.getUint16(j+7);break;}
+        if(n<2||j+2+n>end)break;j+=2+n;
+      }
+    }
+    if(!width||!height||width>4096||height>4096)throw new Error("Embedded textures must be PNG/JPEG up to 4096×4096.");
+  }
+  return {name: typeof vrm.meta?.name==="string"?vrm.meta.name.slice(0,100):"Imported VRM",
+    authors: Array.isArray(vrm.meta?.authors)?vrm.meta.authors.filter((x:unknown)=>typeof x==="string").slice(0,10).map((x:string)=>x.slice(0,100)):[]};
+}

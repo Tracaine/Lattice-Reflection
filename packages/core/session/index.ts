@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { CompanionEvent, EventBodies, Snapshot } from "../../contracts/companion";
 import type { DesiredVisual } from "../../contracts/avatar-speech";
+import type { SessionBackend } from "../../contracts/backend";
 import type { ResolvedBinding } from "../../contracts/inference";
 import { matchesActiveScope, parseCommand } from "../../contracts/validation";
 import { CompanionStore } from "../../storage";
@@ -15,13 +16,34 @@ export class MockSession {
   readonly sessionId = randomUUID();
   private seq = 0;
   private busy = false;
-  private readonly epoch = 1;
+  private epoch = 1;
+  private active: {turnId:string; messageId:string; controller:AbortController} | null = null;
+  private visual = desiredVisual;
+  get running() { return this.busy; }
+  get selected() { return this.scope.characterId; }
+
+  private posture(base: DesiredVisual["base"], turnId: string | null = null) {
+    this.visual = {...this.visual, revision: this.visual.revision + 1, base};
+    this.emit("visual.desired", this.visual, turnId);
+  }
+
+  disconnect() { this.active?.controller.abort(); }
+
+  select(scope: typeof this.scope) {
+    if (this.busy) throw new Error("Stop the current reply first.");
+    this.scope = scope;
+    this.epoch++;
+    this.visual = {...desiredVisual, revision: this.visual.revision + 1};
+    this.emit("presentation.reset", { epoch: this.epoch, reason: "switch", desiredVisual: this.visual });
+    this.snapshot();
+  }
 
   constructor(
     private readonly store: CompanionStore,
-    private readonly scope: { characterId: string; conversationId: string; channelId: string; avatarId: string },
+    private scope: { characterId: string; conversationId: string; channelId: string; avatarId: string },
     private readonly binding: ResolvedBinding,
     private readonly send: (event: CompanionEvent) => void,
+    private readonly pickBackend?: (characterId: string) => { backend: SessionBackend; modelId: string },
   ) {}
 
   private emit<K extends keyof EventBodies>(kind: K, body: EventBodies[K], turnId: string | null = null) {
@@ -37,7 +59,8 @@ export class MockSession {
     const transcriptTail = this.store.history(characterId, conversationId).map(({ ordinal: _, ...message }) => message);
     const body: Snapshot = {
       epoch: this.epoch, characterId, conversationId, avatarId, channelId, state: "ready",
-      activeTurn: null, transcriptTail, desiredVisual, actualVisual: null,
+      activeTurn: this.active ? {turnId:this.active.turnId,messageId:this.active.messageId,state:this.active.controller.signal.aborted ? "cancelling" : "running"} : null,
+      transcriptTail, desiredVisual: this.visual, actualVisual: null,
       audio: { muted: false, volume: 1, replay: false },
     };
     while (transcriptTail.reduce((total, message) => total + message.text.length, 0) > 48000 ||
@@ -62,19 +85,34 @@ export class MockSession {
         commandId: command.commandId, status: "rejected", effect: "noop",
         turnId: null, messageId: null, error: { code, message, retryable: code === "busy", diagnosticId: randomUUID() },
       });
-    if (command.kind !== "input.submit") return reject("unsupported_capability", "This build supports text and history.");
     if (!matchesActiveScope(command, { ...this.scope, sessionId: this.sessionId, epoch: this.epoch })) {
       return reject("stale_epoch", "The active conversation changed.");
     }
+    if (command.kind === "turn.interrupt") {
+      this.active?.controller.abort();
+      this.epoch++;
+      this.visual = {...desiredVisual, revision: this.visual.revision + 1};
+      this.emit("presentation.reset", { epoch: this.epoch, reason: "interrupt", desiredVisual: this.visual },this.active?.turnId);
+      return;
+    }
+    if (command.kind !== "input.submit") return reject("unsupported_capability", "Command unavailable in this desktop build.");
     if (this.busy) return reject("busy", "Wait for the current reply.");
     const { characterId, conversationId, channelId } = this.scope;
     const { text, clientInputId, source } = command.body;
     this.busy = true;
     let turnId: string | null = null;
+    const controller = new AbortController();
     try {
+      const profile = this.store.getProfile(characterId);
+      const picked = this.pickBackend?.(characterId);
+      const memories = this.store.memories(characterId);
+      // Rank reviewed notes lexically; an empty match deliberately sends no memories.
+      const tokens = new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
+      const relevant = memories.map(m => ({m, score: new Set((m.text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter(t => tokens.has(t))).size}))
+        .filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,5).map(x=>x.m);
       const accepted = this.store.accept({
         characterId, conversationId, commandId: command.commandId, text, clientInputId, source,
-        frozenContext: { modelId: this.binding.profile.modelId, routeRevision: this.binding.sourceRouteRevision },
+        frozenContext: { modelId: picked?.modelId ?? this.binding.profile.modelId, routeRevision: this.binding.sourceRouteRevision, memoryIds: relevant.map(m=>m.id), profileRevision: profile.revision },
       });
       this.emit("command.result", {
         commandId: command.commandId, status: "accepted", effect: "committed",
@@ -82,6 +120,8 @@ export class MockSession {
       }, accepted.turnId);
       if (accepted.duplicate) return;
       turnId = accepted.turnId;
+      this.active = {turnId, messageId: accepted.assistantMessageId, controller};
+      this.posture("thinking",turnId);
       const history = this.store.history(characterId, conversationId, 20);
       const userMessage = history.find(message => message.id === accepted.messageId);
       if (!userMessage) throw new Error("Accepted message missing");
@@ -89,15 +129,17 @@ export class MockSession {
       this.emit("turn.started", { turnId, userMessage: user, assistantMessageId: accepted.assistantMessageId }, turnId);
       let revision = 1;
       let offset = 0;
-      let outcome: "completed" | "failed" = "failed";
-      const backend = builtinMock(this.binding);
+      let outcome: "completed" | "failed" | "cancelled" = "failed";
+      let finishKind: "completed" | "limited" | "filtered" = "completed";
+      const backend = picked?.backend ?? builtinMock(this.binding);
       for await (const event of backend.runTurn({
         scope: { characterId, conversationId, channelId, turnId },
         input: { messageId: accepted.messageId, text },
-        context: { instructions: "", memories: [], history: history
+        context: { instructions: profile.instructions, memories: relevant, history: history
           .filter(message => message.turnId !== turnId)
           .map(message => ({ role: message.role, text: message.text, partial: message.status !== "complete" })) },
-      }, new AbortController().signal)) {
+      }, controller.signal)) {
+        if (controller.signal.aborted) break;
         if (event.kind === "text.delta") {
           const updated = this.store.checkpoint(turnId, revision, event.text);
           this.emit("message.delta", {
@@ -107,12 +149,16 @@ export class MockSession {
           revision = updated.revision;
           offset = updated.text.length;
         }
-        if (event.kind === "response.finished") outcome = "completed";
+        if (event.kind === "response.finished") { outcome = "completed"; finishKind = event.outcome; }
+        if (event.kind === "response.failed") this.emit("system.problem", event.error, turnId);
+        if (event.kind === "response.cancelled") outcome = "cancelled";
       }
+      if (controller.signal.aborted) outcome = "cancelled";
       this.store.finish(turnId, outcome);
       const final = this.store.history(characterId, conversationId, 1)[0];
       if (!final) throw new Error("Final message missing");
-      this.emit("message.final", { messageId: final.id, revision: final.revision, text: final.text, status: final.status, outcome }, turnId);
+      this.emit("message.final", { messageId: final.id, revision: final.revision, text: final.text, status: final.status, outcome: outcome === "cancelled" ? "interrupted" : outcome === "completed" ? finishKind : "failed" }, turnId);
+      this.posture("idle",turnId);
       this.emit("turn.finished", { turnId, state: outcome, warnings: [] }, turnId);
     } catch (error) {
       if (turnId === null) {
@@ -123,6 +169,7 @@ export class MockSession {
         this.emit("turn.finished", { turnId, state: "failed", warnings: [] }, turnId);
       }
     } finally {
+      this.active = null;
       this.busy = false;
     }
   }

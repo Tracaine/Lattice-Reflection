@@ -12,8 +12,8 @@ test("streams a scripted reply, persists it across restart, and makes no web req
   const dir = await mkdtemp(join(tmpdir(), "open-companion-desktop-"));
   const audit = join(dir, "network.log");
   const launch = () => electron.launch({
-    executablePath: requireDesktop("electron") as string,
-    args: [desktop],
+    executablePath: process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
+    args: [...(process.env.REFLECTION_TEST_SOFTWARE_GL ? ["--no-sandbox","--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"] : []), ...(process.env.REFLECTION_TEST_PACKAGED ? [] : [desktop])],
     env: {
       ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
       OPEN_COMPANION_TEST_DATA: dir, OPEN_COMPANION_NETWORK_AUDIT: audit,
@@ -54,4 +54,35 @@ test("streams a scripted reply, persists it across restart, and makes no web req
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("speaks offline, stops the mouth, and isolates notes between characters",async()=>{
+  const dir=await mkdtemp(join(tmpdir(),"open-companion-presence-"));
+  const app=await electron.launch({
+    executablePath:process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
+    args:[...(process.env.REFLECTION_TEST_SOFTWARE_GL ? ["--no-sandbox","--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"] : []),...(process.env.REFLECTION_TEST_PACKAGED ? [] : [desktop])],
+    env:{...Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string]=>entry[1]!==undefined)),OPEN_COMPANION_TEST_DATA:dir},
+  });
+  try{
+    const page=await app.firstWindow();
+    await page.getByText("Pip · built-in demonstration avatar").waitFor();
+    await page.getByRole("button",{name:"Enable voice"}).click();
+    await page.getByRole("textbox",{name:"Message",exact:true}).fill("Voice and avatar check");
+    await page.getByRole("button",{name:"Send",exact:true}).click();
+    await expect(page.getByText("Speaking · offline fixture")).toBeVisible({timeout:10000});
+    await expect(page.locator("canvas")).toHaveAttribute("data-speaking","true");
+    await page.getByRole("button",{name:"Stop",exact:true}).click();
+    await expect(page.locator("canvas")).toHaveAttribute("data-speaking","false");
+    await page.getByText("Reviewed memories",{exact:true}).click();
+    await page.getByRole("textbox",{name:"Memory note"}).fill("Aster specific note");
+    await page.getByRole("button",{name:"Save note"}).click();
+    await expect(page.getByText("Aster specific note",{exact:true})).toBeVisible();
+    await page.getByLabel("Character",{exact:true}).selectOption({label:"Rowan"});
+    await expect(page.getByText("Aster specific note",{exact:true})).toHaveCount(0);
+    await expect(page.getByText("Voice and avatar check")).toHaveCount(0);
+    await page.getByLabel("Character",{exact:true}).selectOption({label:"Aster"});
+    await expect(page.getByText("Aster specific note",{exact:true})).toBeVisible();
+    await expect(page.getByText("Voice and avatar check")).toBeVisible();
+    if(process.env.REFLECTION_TEST_SCREENSHOT)await page.screenshot({path:process.env.REFLECTION_TEST_SCREENSHOT});
+  }finally{await app.close();await rm(dir,{recursive:true,force:true});}
 });

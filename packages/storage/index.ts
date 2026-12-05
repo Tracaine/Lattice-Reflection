@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import { DatabaseSync, backup } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import type { JsonValue, MessageView } from "../contracts/common";
 import type { CharacterProfile } from "../contracts/management";
@@ -16,7 +16,7 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 export class StorageConflict extends Error {}
 
 export class CompanionStore {
-  private readonly db: Database.Database;
+  private readonly db: DatabaseSync;
   private readonly now: () => number;
 
   private readonly options: Options;
@@ -24,12 +24,16 @@ export class CompanionStore {
   constructor(path: string, options: Options = {}) {
     this.options = options;
     this.now = options.now ?? Date.now;
-    this.db = new Database(path);
+    this.db = new DatabaseSync(path);
     try {
-      this.db.pragma("foreign_keys = ON");
-      this.db.pragma("journal_mode = WAL");
-      this.db.pragma("synchronous = FULL");
+      this.db.exec("PRAGMA foreign_keys = ON");
+      this.db.exec("PRAGMA journal_mode = WAL");
+      this.db.exec("PRAGMA synchronous = FULL");
       this.migrate();
+      this.db.exec(`CREATE TABLE IF NOT EXISTS desktop_routes (characterId TEXT PRIMARY KEY REFERENCES characters(id), settings TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS desktop_memories (id TEXT PRIMARY KEY, characterId TEXT NOT NULL REFERENCES characters(id),
+          text TEXT NOT NULL, updatedAtMs INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS desktop_memories_character ON desktop_memories(characterId,updatedAtMs DESC);`);
       this.recover();
     } catch (error) {
       this.db.close();
@@ -37,8 +41,60 @@ export class CompanionStore {
     }
   }
 
+  private transaction<T>(run: () => T): () => T {
+    return () => {
+      this.db.exec("BEGIN IMMEDIATE");
+      try { const result = run(); this.db.exec("COMMIT"); return result; }
+      catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    };
+  }
+
+  getProfile(id: string): CharacterProfile {
+    const row = this.db.prepare("SELECT profileJson FROM characters WHERE id = ?").get(id);
+    if (!row) throw new StorageConflict("Unknown character");
+    return JSON.parse(String(row.profileJson)) as CharacterProfile;
+  }
+
+  saveProfile(id: string, update: Pick<CharacterProfile, "name" | "biography" | "instructions">): CharacterProfile {
+    const prev = this.getProfile(id);
+    const next = { ...prev, ...update, revision: prev.revision + 1 };
+    this.db.prepare("UPDATE characters SET revision = ?, name = ?, profileJson = ?, updatedAtMs = ? WHERE id = ?")
+      .run(next.revision, next.name, JSON.stringify(next), this.now(), id);
+    return next;
+  }
+
+  route(id: string): string | undefined {
+    const row = this.db.prepare("SELECT settings FROM desktop_routes WHERE characterId = ?").get(id);
+    return row ? String(row.settings) : undefined;
+  }
+
+  setRoute(id: string, settings: string): void {
+    this.db.prepare("INSERT INTO desktop_routes VALUES (?,?) ON CONFLICT(characterId) DO UPDATE SET settings=excluded.settings").run(id, settings);
+  }
+
+  memories(id: string): Array<{id:string;text:string}> {
+    return this.db.prepare("SELECT id,text FROM desktop_memories WHERE characterId=? ORDER BY updatedAtMs DESC,id LIMIT 100")
+      .all(id).map(row => ({id:String(row.id),text:String(row.text)}));
+  }
+
+  putMemory(characterId: string, id: string, text: string): void {
+    this.db.prepare(`INSERT INTO desktop_memories VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET text=excluded.text,updatedAtMs=excluded.updatedAtMs
+      WHERE desktop_memories.characterId=excluded.characterId`).run(id, characterId, text, this.now());
+  }
+
+  deleteMemory(characterId: string, id: string): void {
+    this.db.prepare("DELETE FROM desktop_memories WHERE characterId=? AND id=?").run(characterId,id);
+  }
+
+  searchHistory(characterId: string, conversationId: string, query: string, before: number): Array<MessageView & {ordinal:number}> {
+    this.assertScope(characterId, conversationId);
+    return (this.db.prepare(`SELECT id,turnId,role,text,revision,status,createdAtMs,ordinal FROM messages
+      WHERE conversationId=? AND ordinal<? AND (?='' OR instr(lower(text),lower(?))>0)
+      ORDER BY ordinal DESC LIMIT 50`).all(conversationId,before,query,query) as unknown as Array<MessageView & {ordinal:number}>).reverse().map(row=>({...row}));
+  }
+
   private migrate(): void {
-    this.db.transaction(() => {
+    this.transaction(() => {
       const checksum = hash(initialMigration);
       const known = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'schema_migrations' AND type = 'table'").get();
       if (known) {
@@ -58,7 +114,7 @@ export class CompanionStore {
   }
 
   seed(profile: CharacterProfile, conversation: { id: string; channelId: string; title: string }): void {
-    this.db.transaction(() => {
+    this.transaction(() => {
       const now = this.now();
       this.db.prepare("INSERT INTO characters VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(id) DO NOTHING")
         .run(profile.id, profile.revision, profile.name, JSON.stringify(profile), profile.avatarId, profile.voiceBindingId, now, now);
@@ -77,7 +133,7 @@ export class CompanionStore {
   }
 
   accept(input: Submission): Acceptance & { duplicate: boolean } {
-    return this.db.transaction(() => {
+    return this.transaction(() => {
       this.assertScope(input.characterId, input.conversationId);
       const digest = hash(JSON.stringify([input.characterId, input.conversationId, input.clientInputId, input.source, input.text]));
       const receipt = this.db.prepare("SELECT digest, resultJson FROM command_receipts WHERE commandId = ?")
@@ -105,7 +161,7 @@ export class CompanionStore {
   }
 
   checkpoint(turnId: string, expectedRevision: number, delta: string): MessageView {
-    return this.db.transaction(() => {
+    return this.transaction(() => {
       const message = this.assistant(turnId);
       if (message.status !== "streaming" || message.revision !== expectedRevision) {
         throw new StorageConflict("Assistant revision has changed");
@@ -123,7 +179,7 @@ export class CompanionStore {
   }
 
   finish(turnId: string, state: "completed" | "cancelled" | "failed", reason: string | null = null): void {
-    this.db.transaction(() => this.finishTurn(turnId, state, reason))();
+    this.transaction(() => this.finishTurn(turnId, state, reason))();
   }
 
   private finishTurn(turnId: string, state: "completed" | "cancelled" | "failed", reason: string | null): void {
@@ -139,7 +195,7 @@ export class CompanionStore {
   }
 
   private recover(): void {
-    this.db.transaction(() => {
+    this.transaction(() => {
       const active = this.db.prepare("SELECT id FROM turns WHERE state IN ('accepted', 'running')").all() as { id: string }[];
       for (const { id } of active) this.finishTurn(id, "cancelled", "process_restart");
     })();
@@ -148,7 +204,7 @@ export class CompanionStore {
   private assistant(turnId: string): MessageView & { conversationId: string } {
     const row = this.db.prepare("SELECT * FROM messages WHERE turnId = ? AND role = 'assistant'").get(turnId);
     if (!row) throw new StorageConflict("Turn is unavailable");
-    return row as MessageView & { conversationId: string };
+    return row as unknown as MessageView & { conversationId: string };
   }
 
   history(characterId: string, conversationId: string, limit = 50, beforeOrdinal = Number.MAX_SAFE_INTEGER): Array<MessageView & { ordinal: number }> {
@@ -159,7 +215,7 @@ export class CompanionStore {
     return (this.db.prepare(`
       SELECT id, turnId, role, text, revision, status, createdAtMs, ordinal FROM messages
       WHERE conversationId = ? AND ordinal < ? ORDER BY ordinal DESC LIMIT ?
-    `).all(conversationId, beforeOrdinal, limit) as Array<MessageView & { ordinal: number }>).reverse();
+    `).all(conversationId, beforeOrdinal, limit) as unknown as Array<MessageView & { ordinal: number }>).reverse().map(row => ({ ...row }));
   }
 
   events(afterSeq = 0): Array<{ seq: number; kind: string; payload: string }> {
@@ -177,7 +233,7 @@ export class CompanionStore {
   }
 
   async backup(path: string): Promise<void> {
-    await this.db.backup(path);
+    await backup(this.db, path);
   }
 
   close(): void {

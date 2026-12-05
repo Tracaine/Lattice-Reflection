@@ -28,7 +28,14 @@ jobs:
         run: |
           $env:REFLECTION_TEST_ELECTRON = (Resolve-Path "apps/desktop/dist/windows/Lattice-Reflection/Lattice-Reflection.exe").Path
           $env:REFLECTION_TEST_PACKAGED = "1"
+          $env:REFLECTION_TEST_SOFTWARE_GL = "1"
+          $env:REFLECTION_TEST_FAKE_AUDIO = "1"
           pnpm --filter @open-companion/desktop e2e
+      - name: Print test context on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem apps/desktop/dist/test-results -Filter error-context.md -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName }
       - name: Zip portable app
         shell: pwsh
         run: Compress-Archive -Path apps/desktop/dist/windows/Lattice-Reflection -DestinationPath apps/desktop/dist/Lattice-Reflection-Windows-x64.zip

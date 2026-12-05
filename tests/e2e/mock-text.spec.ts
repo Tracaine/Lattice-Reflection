@@ -8,12 +8,19 @@ import { fileURLToPath } from "node:url";
 const desktop = resolve(fileURLToPath(new URL("../../apps/desktop/", import.meta.url)));
 const requireDesktop = createRequire(new URL("../../apps/desktop/package.json", import.meta.url));
 
+const args = [
+  ...(process.env.REFLECTION_TEST_SOFTWARE_GL ?
+    ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] : []),
+  ...(process.env.REFLECTION_TEST_FAKE_AUDIO ? ["--disable-audio-output"] : []),
+  ...(process.env.REFLECTION_TEST_PACKAGED ? [] : [desktop]),
+];
+
 test("streams a scripted reply, persists it across restart, and makes no web requests", async () => {
   const dir = await mkdtemp(join(tmpdir(), "open-companion-desktop-"));
   const audit = join(dir, "network.log");
   const launch = () => electron.launch({
     executablePath: process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
-    args: [...(process.env.REFLECTION_TEST_SOFTWARE_GL ? ["--no-sandbox","--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"] : []), ...(process.env.REFLECTION_TEST_PACKAGED ? [] : [desktop])],
+    args,
     env: {
       ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
       OPEN_COMPANION_TEST_DATA: dir, OPEN_COMPANION_NETWORK_AUDIT: audit,
@@ -60,12 +67,16 @@ test("speaks offline, stops the mouth, and isolates notes between characters",as
   const dir=await mkdtemp(join(tmpdir(),"open-companion-presence-"));
   const app=await electron.launch({
     executablePath:process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
-    args:[...(process.env.REFLECTION_TEST_SOFTWARE_GL ? ["--no-sandbox","--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"] : []),...(process.env.REFLECTION_TEST_PACKAGED ? [] : [desktop])],
+    args,
     env:{...Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string]=>entry[1]!==undefined)),OPEN_COMPANION_TEST_DATA:dir},
   });
   try{
     const page=await app.firstWindow();
-    await page.getByText("Pip · built-in demonstration avatar").waitFor();
+    page.on("pageerror", error => console.log("Renderer error:", error.message));
+    page.on("console", message => {
+      if (["warning","error"].includes(message.type())) console.log("Renderer:", message.text());
+    });
+    await expect(page.getByText("Pip · built-in demonstration avatar")).toBeVisible({timeout:8000});
     await page.getByRole("button",{name:"Enable voice"}).click();
     await page.getByRole("textbox",{name:"Message",exact:true}).fill("Voice and avatar check");
     await page.getByRole("button",{name:"Send",exact:true}).click();

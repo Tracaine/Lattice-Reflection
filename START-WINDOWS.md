@@ -54,6 +54,6 @@ Use Node.js 24 and the pnpm version pinned in package.json. In the project root:
 To package on Windows x64, run `node tools/package-windows.mjs` after the build.
 To test the development executable, close any other copy of the app and run
 `pnpm --filter @open-companion/desktop e2e`. The tests use temporary profiles.
-A packaged app keeps its live data under your Windows application-data folder,
-not next to the executable. The in-app database backup saves chats, profiles
+This portable preview keeps its live data in Lattice-Reflection-Preview under
+your Windows application-data folder, separate from earlier development builds. The in-app database backup saves chats, profiles
 and notes, not imported avatar files. Keep copies of your original VRM assets.

@@ -65,25 +65,34 @@ test("streams a scripted reply, persists it across restart, and makes no web req
 
 test("speaks offline, stops the mouth, and isolates notes between characters",async()=>{
   const dir=await mkdtemp(join(tmpdir(),"open-companion-presence-"));
+  console.log("Presence: launching");
   const app=await electron.launch({
+    timeout: 10000,
     executablePath:process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
     args,
     env:{...Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string]=>entry[1]!==undefined)),OPEN_COMPANION_TEST_DATA:dir},
   });
   try{
-    const page=await app.firstWindow();
+    console.log("Presence: awaiting first window");
+    const page=await app.firstWindow({timeout:10000});
+    page.setDefaultTimeout(5000);
+    console.log("Presence: checking stage");
     page.on("pageerror", error => console.log("Renderer error:", error.message));
     page.on("console", message => {
       if (["warning","error"].includes(message.type())) console.log("Renderer:", message.text());
     });
     await expect(page.getByText("Pip · built-in demonstration avatar")).toBeVisible({timeout:8000});
+    console.log("Presence: enabling audio");
     await page.getByRole("button",{name:"Enable voice"}).click();
+    await expect(page.getByText("Voice ready",{exact:true})).toBeVisible();
     await page.getByRole("textbox",{name:"Message",exact:true}).fill("Voice and avatar check");
     await page.getByRole("button",{name:"Send",exact:true}).click();
+    console.log("Presence: checking voice and mouth");
     await expect(page.getByText("Speaking · offline fixture")).toBeVisible({timeout:10000});
     await expect(page.locator("canvas")).toHaveAttribute("data-speaking","true");
     await page.getByRole("button",{name:"Stop",exact:true}).click();
     await expect(page.locator("canvas")).toHaveAttribute("data-speaking","false");
+    console.log("Presence: checking notes and character isolation");
     await page.getByText("Reviewed memories",{exact:true}).click();
     await page.getByRole("textbox",{name:"Memory note"}).fill("Aster specific note");
     await page.getByRole("button",{name:"Save note"}).click();
@@ -95,5 +104,15 @@ test("speaks offline, stops the mouth, and isolates notes between characters",as
     await expect(page.getByText("Aster specific note",{exact:true})).toBeVisible();
     await expect(page.getByText("Voice and avatar check")).toBeVisible();
     if(process.env.REFLECTION_TEST_SCREENSHOT)await page.screenshot({path:process.env.REFLECTION_TEST_SCREENSHOT});
-  }finally{await app.close();await rm(dir,{recursive:true,force:true});}
+  } catch (error) {
+    console.log("Presence failed:",error instanceof Error?error.message:error);
+    throw error;
+  } finally {
+    console.log("Presence: closing");
+    const child=app.process();
+    const watchdog=setTimeout(()=>{if(child.exitCode===null)child.kill();},5000);
+    try{await app.close();}finally{clearTimeout(watchdog);}
+    await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+    console.log("Presence: closed");
+  }
 });

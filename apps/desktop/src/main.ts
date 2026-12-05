@@ -10,7 +10,11 @@ import { inspectVrm, maxAvatarBytes } from "../../../packages/avatar/vrm-input";
 const origin = "companion://app";
 const auditPath = process.env.OPEN_COMPANION_NETWORK_AUDIT;
 if (process.env.OPEN_COMPANION_TEST_DATA) app.setPath("userData", process.env.OPEN_COMPANION_TEST_DATA);
-else if (app.isPackaged) app.setPath("userData", join(app.getPath("appData"), "Lattice-Reflection-Preview"));
+else if (app.isPackaged) {
+  const preview = join(app.getPath("appData"), "Lattice-Reflection-Preview");
+  mkdirSync(preview, { recursive: true });
+  app.setPath("userData", preview);
+}
 app.setName("Open Companion");
 app.commandLine.appendSwitch("disable-background-networking");
 protocol.registerSchemesAsPrivileged([{ scheme: "companion", privileges: { standard: true, secure: true, supportFetchAPI: true } }]);

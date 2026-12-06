@@ -2,6 +2,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "reac
 import type { DesiredVisual, MouthShape, VisualReport } from "../../contracts/avatar-speech";
 import { demoManifest, mouthShapes } from "../../avatar/demo";
 import { loadImported } from "../../avatar/imported";
+import { createImportedMotion } from "../../avatar/imported-motion";
 import type { Face } from "../../audio/dialogue";
 import { PreparedSlot } from "../../avatar-import/prepared-slot";
 import { DemoAvatar, makeRenderer } from "../../avatar/runtime";
@@ -41,6 +42,7 @@ export function Stage({avatar,face,desired,epoch,onReport,ref}:{
     let request = 0;
     type Imported = Awaited<ReturnType<typeof loadImported>>;
     let imported:Imported|null = null;
+    let importedMotion:ReturnType<typeof createImportedMotion>|null = null;
     const slot = new PreparedSlot<Imported>(rig=>rig.dispose());
     let activeBytes:ArrayBuffer|null = null;
     let lastFrame = 0;
@@ -97,6 +99,7 @@ export function Stage({avatar,face,desired,epoch,onReport,ref}:{
               if (demo) demo.visible = !candidate;
               if (candidate) runtime.scene.add(candidate.vrm.scene);
               imported = candidate;
+              importedMotion = candidate ? createImportedMotion(candidate.vrm) : null;
               activeBytes = bytes;
               lastReport = "";
               preview.current = {shape:"sil", blink:false};
@@ -128,21 +131,20 @@ export function Stage({avatar,face,desired,epoch,onReport,ref}:{
           const f=current.face();
           const face = f.speaking ? {...f,blink:false} : preview.current.shape!=="sil"||preview.current.blink ? {...preview.current,weight:1} : undefined;
           runtime.tick(time,face);
+          const report = runtime.report();
           if(imported){
-            const rx=inputs.current.desired?.base==="thinking"?.08:inputs.current.desired?.base==="listening"?-.08:0;
-            const head=imported.vrm.humanoid.getNormalizedBoneNode("head");
-            if(head)head.rotation.x=rx+.02*Math.sin(time/800);
+            const dt=lastFrame?Math.min(.05,Math.max(0,(time-lastFrame)/1000)):1/60;
+            importedMotion?.(time,dt,current.desired,report.actualActivity==="dance");
             const blink=Math.max(0,1-Math.abs(time%4300-3400)/85);
-            imported.apply(face?.shape??"sil",face?.weight??0,preview.current.blink?1:blink,lastFrame?Math.min(.05,(time-lastFrame)/1000):0);
+            imported.apply(face?.shape??"sil",face?.weight??0,preview.current.blink?1:blink,dt);
           }
           renderer!.render(runtime.scene, runtime.camera);
-          const report = runtime.report();
           if (imported && current.desired) {
-            // Imported rigs currently implement posture and supported mouth targets only.
-            report.actualActivity = "none";
+            // The imported rig supports procedural dance; other demo activities remain unsupported.
+            if(report.actualActivity!=="dance") report.actualActivity = "none";
             report.emotion = "neutral";
             report.outcomes = report.outcomes.map(outcome => outcome.result === "applied" &&
-              (outcome.feature === "gesture" || outcome.feature === "activity" && outcome.detail !== "none" ||
+              (outcome.feature === "gesture" || outcome.feature === "activity" && !["none","dance"].includes(outcome.detail) ||
                 outcome.feature === "emotion" && outcome.detail !== "neutral" ||
                 outcome.feature === "gaze" && !["auto", "camera"].includes(outcome.detail))
               ? {...outcome, result:"unsupported"} : outcome);

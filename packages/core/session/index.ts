@@ -10,10 +10,13 @@ import { builtinMock } from "../../session-backends/builtin";
 import { Director } from "../director";
 import { mockChannel } from "../../channels/mock";
 
+type SessionScope = { characterId: string; conversationId: string; channelId: string; avatarId: string };
+
 export class MockSession {
   readonly sessionId = randomUUID();
   private seq = 0;
   private busy = false;
+  private pendingSelection: {scope: SessionScope; onSelected: (() => void) | undefined} | null = null;
   private epoch = 1;
   private active: {turnId:string; messageId:string; controller:AbortController} | null = null;
   private director: Director;
@@ -84,19 +87,29 @@ export class MockSession {
 
   disconnect() { this.disconnected = true; clearTimeout(this.expiry); this.active?.controller.abort(); }
 
-  select(scope: typeof this.scope) {
-    if (this.busy) throw new Error("Stop the current reply first.");
-    this.scope = scope;
-    this.resetPresentation("switch");
-    this.snapshot();
+  select(scope: SessionScope, onSelected?: () => void) {
+    if (this.busy) {
+      this.pendingSelection = {scope, onSelected};
+      if (this.active && !this.active.controller.signal.aborted) {
+        this.active.controller.abort();
+        this.resetPresentation("interrupt");
+      }
+      return;
+    }
+    if (scope.characterId !== this.scope.characterId || scope.conversationId !== this.scope.conversationId) {
+      this.scope = scope;
+      this.resetPresentation("switch");
+      this.snapshot();
+    }
+    onSelected?.();
   }
 
   constructor(
     private readonly store: CompanionStore,
-    private scope: { characterId: string; conversationId: string; channelId: string; avatarId: string },
+    private scope: SessionScope,
     private readonly binding: ResolvedBinding,
     private readonly send: (event: CompanionEvent) => void,
-    private readonly pickBackend?: (characterId: string) => { backend: SessionBackend; modelId: string },
+    private readonly pickBackend?: (characterId: string) => { backend: SessionBackend; modelId?: string; selection?: ResolvedBinding },
     private readonly externalMedia?: (phase: {
       turnId:string; epoch:number; audio:import("../../contracts/avatar-speech").SpeechProviderEvent
     }) => void,
@@ -181,6 +194,7 @@ export class MockSession {
       const profile = this.store.getProfile(characterId);
       const picked = this.pickBackend?.(characterId);
       const backend = picked?.backend ?? builtinMock(this.binding);
+      const selection = picked?.selection ?? this.binding;
       const capabilities = backend.capabilities();
       const memories = capabilities.contextOwner==="companion" ? this.store.memories(characterId) : [];
       // Rank reviewed notes lexically; an empty match deliberately sends no memories.
@@ -189,7 +203,9 @@ export class MockSession {
         .filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,5).map(x=>x.m);
       const accepted = this.store.accept({
         characterId, conversationId, commandId: command.commandId, text, clientInputId, source,
-        frozenContext: { modelId: picked?.modelId ?? this.binding.profile.modelId, routeRevision: this.binding.sourceRouteRevision, memoryIds: relevant.map(m=>m.id), profileRevision: profile.revision },
+        frozenContext: { modelId: picked?.modelId ?? selection.profile.modelId, selectionId: selection.selectionId,
+          routeRevision: selection.sourceRouteRevision, routeId: selection.sourceRouteId,
+          connectionRevision: selection.connection.revision, memoryIds: relevant.map(m=>m.id), profileRevision: profile.revision },
       });
       this.emit("command.result", {
         commandId: command.commandId, status: "accepted", effect: "committed",
@@ -249,6 +265,9 @@ export class MockSession {
     } finally {
       this.active = null;
       this.busy = false;
+      const next = this.pendingSelection;
+      this.pendingSelection = null;
+      if (next && !this.disconnected) this.select(next.scope, next.onSelected);
     }
   }
 }

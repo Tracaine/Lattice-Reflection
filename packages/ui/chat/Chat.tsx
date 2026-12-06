@@ -369,7 +369,7 @@ export function Chat() {
         <p>{state?.settings.kind==="mock"?"Offline mock conversation":
           state?.settings.kind==="openrouter"&&state.settings.model===OPENROUTER_FREE_MODEL?
             "OpenRouter Free · "+OPENROUTER_FREE_MODEL:`${state?.settings.kind??"Connecting"} · ${state?.settings.model??""}`}</p>
-        {state&&<div className="character-picker"><label htmlFor="character-picker">Character</label> <select id="character-picker" value={state.selected} disabled={pending||recording||importing} onChange={e=>{stopVoice();setProblem("");setProfileConflict("");manage({op:"select",characterId:e.target.value});}}>
+        {state&&<div className="character-picker"><label htmlFor="character-picker">Character</label> <select id="character-picker" value={state.selected} disabled={recording||importing} title="Switching characters stops the current reply." onChange={e=>{stopVoice();setProblem("");setProfileConflict("");manage({op:"select",characterId:e.target.value});}}>
           {state.profiles.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></div>}
       </header>
       <ol ref={transcript} aria-label="Transcript" aria-live="polite">

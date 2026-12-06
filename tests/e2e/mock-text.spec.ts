@@ -144,8 +144,13 @@ test("uses the chosen loopback route and a Windows-protected provider key",async
     try {
       const chunks:Buffer[]=[];
       for await(const part of req)chunks.push(Buffer.from(part));
-      requests.push({url:req.url,auth:req.headers.authorization,body:JSON.parse(Buffer.concat(chunks).toString("utf8"))});
+      const body=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      requests.push({url:req.url,auth:req.headers.authorization,body});
       res.writeHead(200,{"Content-Type":"text/event-stream"});
+      if (body.messages?.at(-1)?.content === "Switch while this turn streams") {
+        res.write('data: {"choices":[{"delta":{"content":"Keep this partial reply."}}]}\n\n');
+        return; // The character switch must interrupt a pending read.
+      }
       res.end('data: {"choices":[{"delta":{"content":"Reply from the selected local route."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
     } catch {res.writeHead(400);res.end();}
   });
@@ -197,6 +202,19 @@ test("uses the chosen loopback route and a Windows-protected provider key",async
       await expect(page.getByText("Reply from the selected local route.",{exact:true})).toHaveCount(2);
       expect(requests).toHaveLength(2);
       expect(requests[1]?.auth).toBeUndefined();
+
+      const character=page.getByRole("combobox",{name:"Character",exact:true});
+      await page.getByRole("textbox",{name:"Message",exact:true}).fill("Switch while this turn streams");
+      await page.getByRole("button",{name:"Send",exact:true}).click();
+      await expect(page.getByText("Keep this partial reply.",{exact:true})).toBeVisible();
+      await character.selectOption({label:"Rowan"});
+      await expect(character.locator("option:checked")).toHaveText("Rowan");
+      await expect(page.getByText("Keep this partial reply.",{exact:true})).toHaveCount(0);
+      await expect(page.getByText("Offline mock conversation",{exact:true})).toBeVisible();
+      await character.selectOption({label:"Aster"});
+      await expect(page.locator('li[data-status="interrupted"]').filter({hasText:"Keep this partial reply."})).toBeVisible();
+      await expect(page.getByText("lmstudio · fixture-model",{exact:true})).toBeVisible();
+      expect(requests).toHaveLength(3);
     }finally{await app.close();}
   }finally{
     server.closeAllConnections();

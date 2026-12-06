@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import seed from "../../../examples/mock-configuration.json";
 import type { SeedConfiguration } from "../../../packages/contracts/management";
-import type { ResolvedBinding } from "../../../packages/contracts/inference";
 import type { Welcome } from "../../../packages/contracts/companion";
 import { CompanionStore, StorageConflict } from "../../../packages/storage";
 import { directBackend, mockRoute } from "../../../packages/inference/adapters/compatible";
@@ -12,6 +11,8 @@ import { builtinMock } from "../../../packages/session-backends/builtin";
 import { openAISpeech } from "../../../packages/speech/adapters/openai";
 import type { ProviderSlot } from "../../../packages/contracts/credentials";
 import { MockSession } from "../../../packages/core/session";
+import { resolvePreviewRoute } from "./main/preview-route";
+import { previewLog } from "./main/preview-log";
 
 const config = seed as SeedConfiguration;
 const path = process.argv[2];
@@ -28,16 +29,10 @@ const conversations = config.characters.map((character, index) => {
   return conversation;
 });
 const conversation = conversations[0];
-const route = config.routeBindings.find(route => route.scope.kind === "application" && route.role === "dialogue");
-const binding = route?.binding;
-const model = config.modelProfiles.find(profile => binding?.mode === "model" && profile.id === binding.profileId);
-const connection = config.connections.find(connection => connection.id === model?.connectionId && connection.kind === "mock");
-if (!conversation || !profile || !route || binding?.mode !== "model" || !model || !connection) throw new Error("Offline seed incomplete");
-
-const resolved: ResolvedBinding = {
-  selectionId: randomUUID(), role: "dialogue", sourceScope: route.scope, sourceRouteId: route.id,
-  sourceRouteRevision: route.revision, connection, profile: model, parameters: binding, resolvedAtMs: Date.now(),
-};
+if (!conversation) throw new Error("Offline conversation seed incomplete");
+const logPath = join(dirname(path), "preview-diagnostics.jsonl");
+previewLog(logPath, "broker.started");
+const resolved = resolvePreviewRoute(config, mockRoute, 1, profile.id, channel.id);
 const routeSchema = z.strictObject({
   kind:z.enum(["mock","openai","openrouter","lmstudio"]), model:z.string().trim().max(200),
   port:z.number().int().min(1).max(65535), buffered:z.boolean(), speech:z.boolean(), voice:z.string().regex(/^[a-z0-9_-]{1,40}$/i),
@@ -99,11 +94,17 @@ process.parentPort.on("message", event => {
   if (event.data !== "connect" || !port) return;
   const session = new MockSession(store, {
     characterId: profile.id, conversationId: conversation.id, channelId: conversation.channelId, avatarId: profile.avatarId,
-  }, resolved, message => { if (!closed) port.postMessage(message); }, id => {
+  }, resolved, message => {
+    if (message.kind === "system.problem") previewLog(logPath, "dialogue.failed", message.body.code, message.body.diagnosticId);
+    if (!closed) port.postMessage(message);
+  }, id => {
     const settings = routeFor(id);
-    const kind=settings.kind;
-    return {backend:kind==="mock"?builtinMock(resolved):directBackend(settings,()=>providerKey(kind)),
-      modelId:kind==="mock"?resolved.profile.modelId:settings.model};
+    const selected = resolvePreviewRoute(config, settings, store.getProfile(id).revision, id, channel.id);
+    const kind = settings.kind;
+    const backend = kind === "mock" ? builtinMock(selected) :
+      directBackend({ ...settings, model: selected.profile.modelId, buffered: !selected.profile.capabilities.streaming },
+        () => providerKey(kind));
+    return { backend, selection: selected };
   });
   let closed = false;
   let media: {id:string;controller:AbortController} | null = null;
@@ -126,9 +127,8 @@ process.parentPort.on("message", event => {
     if (cmd.op === "select") {
       const index = config.characters.findIndex(item=>item.id===cmd.characterId);
       if (index < 0) throw new Error("Unknown character.");
-      if (session.running) throw new Error("Stop the current reply first.");
       mediaCancel();
-      session.select(scopeAt(index));
+      session.select(scopeAt(index), management); return;
     }
     if (cmd.op === "profile") {
       if (cmd.settings.kind!=="mock" && !cmd.settings.model) throw new Error("Enter an exact model ID.");
@@ -196,7 +196,10 @@ process.parentPort.on("message", event => {
   port.on("message", message => {
     if (ready) {
       if (message.data?.type === "desktop.management") {
-        void manage(message.data.body).catch(() => post({type:"desktop.error",message:"The requested local operation could not be completed."}));
+        void manage(message.data.body).catch(() => {
+          previewLog(logPath, "desktop.request_failed");
+          post({type:"desktop.error",message:"The requested local operation could not be completed."});
+        });
       } else if (message.data?.kind === "visual.report") session.visualReport(message.data);
       else void session.receive(message.data);
       return;

@@ -11,8 +11,8 @@ Scope: all numbered [work items](work-items/), with checkpoints on `rook/desktop
 | 005 PCM clock | [Worklet fixtures](evidence/WRK-005/result.md), simulated drift tests, user heard playback | Measure device-level timing and verify other open checks in result |
 | 006 Mock speech | [Reproducible spoken fixture, sample-clock mouth and cancellation tests](evidence/WRK-006/result.md); earlier Windows human playtest | Full broker speech-event integration and end-to-end interruption/failure matrix |
 | 007 Director | [Policy, renderer, scoped resync and desktop mock channel](evidence/WRK-007/result.md) | Finish motion transitions and verify optional model behavior through its route |
-| 008 Characters and history | [Two independent chats and guarded avatar replacement](evidence/WRK-008/avatar-switch-checkpoint.md) | Broader rapid switching, final M0 checks |
-| 009 Gateway and routes | Mock/loopback/OpenAI/OpenRouter profiles, protected Windows keys and basic SSE fixtures | Full route precedence, validation/freezing, role bindings, full SSE matrix and export scrub |
+| 008 Characters and history | [Two independent chats and guarded avatar replacement](evidence/WRK-008/avatar-switch-checkpoint.md) | Switching during a reply now cancels and preserves the old chat; broader acceptance remains open |
+| 009 Gateway and routes | [Frozen desktop dialogue route](evidence/WRK-009/route-resolver.md), protected Windows keys and SSE fixtures | Non-dialogue wiring, usage accounting and export scrub |
 | 010 OpenAI chat | Chat Completions adapter and normalized provider fixtures | Check full refusal/error/usage/timeout/cancel matrix; label live unverified |
 | 011 OpenRouter | [Offline normalization and cancellation regression](evidence/WRK-011/result.md); live OpenRouter Free text turn | Normalize usage; qualify companion-event privacy and full integration |
 | 012 LM Studio | [Packaged Windows smoke with live Gemory](evidence/WRK-012/result.md); local token fixture | Finish buffered profile and failure matrix |

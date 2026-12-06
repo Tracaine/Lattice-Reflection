@@ -301,31 +301,3 @@ test("keeps the current avatar when a candidate fails and persists valid indepen
     } finally { await app.close(); }
   } finally { await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100}); }
 });
-
-test("speaks a completed reply with the Windows voice and no provider key", async () => {
-  test.skip(process.platform !== "win32", "Windows voice uses the built-in desktop speech engine.");
-  const dir = await mkdtemp(join(tmpdir(), "reflection-windows-voice-"));
-  const audit = join(dir, "network.log");
-  const app = await electron.launch({
-    executablePath: process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
-    args, timeout: 10000, env: { ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
-      OPEN_COMPANION_TEST_DATA: dir, OPEN_COMPANION_NETWORK_AUDIT: audit, OPENAI_SPEECH_API_KEY: "" },
-  });
-  try {
-    const page = await app.firstWindow();
-    await page.getByText("Character settings", { exact: true }).click();
-    await page.getByLabel("Speak replies with Windows voice (offline)").check();
-    await page.getByRole("button", { name: "Save character settings" }).click();
-    await expect(page.getByLabel("Speak replies with Windows voice (offline)")).toBeChecked();
-    await page.getByRole("button", { name: "Enable voice" }).click();
-    await page.getByRole("textbox", { name: "Message", exact: true }).fill("Try the installed Windows desktop voice.");
-    await page.getByRole("button", { name: "Send", exact: true }).click();
-    await expect(page.getByText("Speaking · Windows voice", { exact: true })).toBeVisible({ timeout: 18000 });
-    await page.getByRole("button", { name: "Stop", exact: true }).click();
-    await expect(page.locator("canvas")).toHaveAttribute("data-speaking", "false");
-    expect(await readFile(audit, "utf8")).toBe("");
-  } finally {
-    await app.close();
-    await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-  }
-});

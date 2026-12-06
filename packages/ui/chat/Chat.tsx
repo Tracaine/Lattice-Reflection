@@ -11,7 +11,7 @@ import { DialogueAudio, neutralFace, hasMockUtterance, mockSpeech } from "../../
 import { Stage, type StageHandle } from "../stage/Stage";
 import { AudioDiagnostic } from "../stage/AudioDiagnostic";
 
-type Settings = {kind:"mock"|"openai"|"openrouter"|"lmstudio";model:string;port:number;buffered:boolean;speech:boolean;voice:string};
+type Settings = {kind:"mock"|"openai"|"openrouter"|"lmstudio";model:string;port:number;buffered:boolean;speech:boolean;localVoice?:boolean;voice:string};
 type DesktopState = {type:"desktop.state";profiles:CharacterProfile[];selected:string;settings:Settings;memories:Array<{id:string;text:string}>};
 type Wire = { port: MessagePort; welcome: Welcome; snapshot: Snapshot };
 type AvatarResult = {bytes?:ArrayBuffer|null;error?:string;cancelled?:boolean;token?:string};
@@ -74,7 +74,7 @@ export function Chat() {
   const capture=useRef<{stop:(submit:boolean)=>void}|null>(null);
   const audio=useRef<DialogueAudio|null>(null);
   const audioEnabled=useRef(false);
-  const request=useRef<{id:string;lane:Parameters<DialogueAudio["play"]>[1];controller:AbortController}|null>(null);
+  const request=useRef<{id:string;lane:Parameters<DialogueAudio["play"]>[1];controller:AbortController;local:boolean}|null>(null);
   const dictation=useRef<string|null>(null);
   const lastTurn=useRef("");
   const transcript=useRef<HTMLOListElement>(null);
@@ -130,7 +130,7 @@ export function Chat() {
       if(data.type==="desktop.pcm"){
         const current=request.current;
         if(current&&current.id===data.requestId&&data.pcm instanceof ArrayBuffer)
-          void player.play(data.pcm,current.lane,"Speaking · audio-timed mouth movement");
+          void player.play(data.pcm,current.lane,current.local ? "Speaking · Windows voice" : "Speaking · audio-timed mouth movement");
         return true;
       }
       if(data.type==="desktop.transcript"){
@@ -180,9 +180,9 @@ export function Chat() {
           const id=crypto.randomUUID();
           const lane={sessionId:event.sessionId,epoch:event.epoch,turnId:event.turnId,characterId:event.characterId,conversationId:event.conversationId,utteranceId:id};
           const controller=new AbortController();
-          request.current={id,lane,controller};
-          if(current.settings.speech){
-            setVoiceStatus("Preparing speech…");
+          request.current={id,lane,controller,local:current.settings.localVoice===true};
+          if(current.settings.localVoice||current.settings.speech){
+            setVoiceStatus(current.settings.localVoice ? "Preparing Windows voice…" : "Preparing speech…");
             manage({op:"speech",messageId:f.messageId,requestId:id});
           } else if (current.settings.kind==="mock"&&hasMockUtterance(f.text)) {
             void fetch("./mock.pcm",{signal:controller.signal})
@@ -399,7 +399,7 @@ export function Chat() {
             e.preventDefault();const f=new FormData(e.currentTarget);const str=(k:string)=>String(f.get(k)??"");
             const free=str("provider")===OPENROUTER_FREE_PRESET;
             manage({op:"profile",characterId:selected.id,expectedRevision:selected.revision,name:str("name"),biography:str("bio"),instructions:str("instructions"),
-              settings:{kind:free?"openrouter":str("provider"),model:free?OPENROUTER_FREE_MODEL:str("model"),port:Number(str("port")),buffered:f.has("buffered"),speech:f.has("speech"),voice:str("voice")}});
+              settings:{kind:free?"openrouter":str("provider"),model:free?OPENROUTER_FREE_MODEL:str("model"),port:Number(str("port")),buffered:f.has("buffered"),speech:f.has("speech"),localVoice:f.has("localVoice"),voice:str("voice")}});
             setProblem("");
           }}>
             <label>Name <input name="name" defaultValue={selected.name} maxLength={80} required/></label>
@@ -408,9 +408,10 @@ export function Chat() {
             <DialogueFields settings={state.settings}/>
             <label>LM Studio port <input name="port" type="number" min="1" max="65535" defaultValue={state.settings.port} required/></label>
             <label><input type="checkbox" name="buffered" defaultChecked={state.settings.buffered}/> Buffered provider response</label>
+            <label><input type="checkbox" name="localVoice" defaultChecked={state.settings.localVoice}/> Speak replies with Windows voice (offline)</label>
             <label><input type="checkbox" name="speech" defaultChecked={state.settings.speech}/> Enable independent OpenAI speech (may incur API charges)</label>
             <label>Speech voice ID <input name="voice" defaultValue={state.settings.voice} maxLength={40} required/></label>
-            <p>Hosted dialogue sends your inputs, recent conversation, and relevant reviewed memories to the selected provider. OpenAI speech sends replies for synthesis and sends microphone audio only after you record it. Keys are managed under Provider keys.</p>
+            <p>Hosted dialogue sends your inputs, recent conversation, and relevant reviewed memories to the selected provider. Windows voice takes precedence for playback and does not upload replies. OpenAI speech can synthesize replies when Windows voice is off, and handles microphone audio only after you record it. Keys are managed under Provider keys.</p>
             {profileConflict&&<p role="alert">{profileConflict} Copy any unsaved edits before reloading the settings.</p>}
             {profileConflict&&<button type="button" onClick={()=>{setProfileConflict("");manage({op:"load"});}}>Reload character settings</button>}
             <button disabled={pending||!!profileConflict}>Save character settings</button>

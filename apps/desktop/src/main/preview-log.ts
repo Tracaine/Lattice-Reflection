@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, renameSync, rmSync, statSync } from "node:fs";
 
-type Stage = "broker.started" | "dialogue.failed" | "desktop.request_failed";
+type Stage = "broker.started" | "dialogue.failed" | "speech.failed" | "desktop.request_failed";
 
 /** Bounded local diagnostics. Never accept messages, content, endpoint URLs or secrets. */
 export function previewLog(path: string, stage: Stage, code?: string, diagnosticId?: string): void {

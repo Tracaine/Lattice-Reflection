@@ -17,7 +17,7 @@ Scope: all numbered [work items](work-items/), with checkpoints on `rook/desktop
 | 011 OpenRouter | [Offline normalization and cancellation regression](evidence/WRK-011/result.md); live OpenRouter Free text turn | Normalize usage; qualify companion-event privacy and full integration |
 | 012 LM Studio | [Packaged Windows smoke with live Gemory](evidence/WRK-012/result.md); local token fixture | Finish buffered profile and failure matrix |
 | 013 Reviewed memory | Scoped reviewed notes and basic lexical retrieval | Proposal lifecycle, source invalidation, channel-aware context budgeting and diary |
-| 014 Real speech | Independent OpenAI speech wire adapters and fixture tests | Full service/segment credit and timing matrix; optional live quality evidence requires explicit configuration |
+| 014 Real speech | Windows offline speech preview; independent OpenAI speech fixtures | Voice quality on owner hardware, microphone qualification, and broader speech timing |
 | 015 External session | In-process mapped text/PCM fixture and no replay checks | Complete desktop seam, actual playback/no-double-TTS parity, and reconnect checks |
 | 016 Windows release | Portable x64 package and four packaged E2E on last released preview | End-to-end final release gate including crash, backup, import, a11y and hardware quality |
 | 017 Telegram | Mock-only channel groundwork in 007 | Optional Telegram integration, deduplication/outbox and simulation; no live messages without authorization |

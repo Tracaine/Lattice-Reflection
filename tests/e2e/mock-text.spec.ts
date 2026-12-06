@@ -259,7 +259,7 @@ test("keeps the current avatar when a candidate fails and persists valid indepen
   const dir=await mkdtemp(join(tmpdir(),"open-companion-avatar-"));
   const good=join(dir,"good.vrm");
   const bad=join(dir,"no-geometry.vrm");
-  await writeFile(good,new Uint8Array(standInVrm("Fixture avatar",{mouth:true})));
+  await writeFile(good,new Uint8Array(standInVrm("Fixture avatar",{mouth:true,textured:true})));
   await writeFile(bad,new Uint8Array(standInVrm("Broken candidate",{empty:true})));
   const launch=()=>electron.launch({
     executablePath:process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
@@ -272,6 +272,9 @@ test("keeps the current avatar when a candidate fails and persists valid indepen
       const selectFile=(file:string)=>app.evaluate(({dialog},path)=>{
         dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]});
       },file);
+      page.on("console", message => {
+        if (message.type()==="error") console.log("Avatar renderer:", message.text());
+      });
       const importButton=page.getByRole("button",{name:"Import VRM",exact:true});
       const selectedAvatar=page.getByText("Fixture avatar · Reflection fixtures · 1 mouth target",{exact:true});
       await expect(page.getByText("Pip · built-in demonstration avatar")).toBeVisible();

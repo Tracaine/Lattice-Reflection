@@ -8,7 +8,12 @@ export async function loadImported(bytes: ArrayBuffer) {
   const info = inspectVrm(bytes);
   const loader = new GLTFLoader();
   loader.register(parser => new VRMLoaderPlugin(parser));
-  const gltf = await loader.parseAsync(bytes,"");
+  const gltf = await loader.parseAsync(bytes, "").catch((error: unknown) => {
+    if (error instanceof TypeError && /(?:undefined|null).*colorSpace/.test(error.message)) {
+      throw new Error("The preview couldn’t read one of this avatar’s material textures. Your previous avatar was kept.");
+    }
+    throw error;
+  });
   const vrm = gltf.userData.vrm as VRM | undefined;
   if (!vrm?.humanoid?.getNormalizedBoneNode("head")) { VRMUtils.deepDispose(gltf.scene); throw new Error("The imported model has no usable humanoid head."); }
   const bounds = new Box3().setFromObject(vrm.scene);

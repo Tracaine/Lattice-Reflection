@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 
 import { ProviderVault } from "./vault";
 import { isProviderSlot } from "../../../packages/contracts/credentials";
-import { inspectVrm, maxAvatarBytes } from "../../../packages/avatar/vrm-input";
+import { AvatarAssets, readCandidate } from "./main/assets/avatar-assets";
 
 const origin = "companion://app";
 const auditPath = process.env.OPEN_COMPANION_NETWORK_AUDIT;
@@ -42,33 +42,26 @@ else void app.whenReady().then(() => {
   const owner = (event: {sender:typeof window.webContents;senderFrame:{url:string}|null}) =>
     event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame &&
     event.senderFrame?.url === origin + "/index.html";
-  const pathFor = (id:unknown) => {
-    if (typeof id !== "string" || !/^10000000-0000-4000-8000-[a-f0-9]{12}$/.test(id)) throw new Error("Invalid character.");
-    return join(app.getPath("userData"),"avatars",id+".vrm");
-  };
-  ipcMain.handle("companion:avatar",async (event, op:unknown, id:unknown) => {
+  const avatars = new AvatarAssets(join(app.getPath("userData"), "avatars"));
+  ipcMain.handle("companion:avatar",async (event, op:unknown, id:unknown, token:unknown) => {
     if (!owner(event)) return {error:"Request not authorized."};
     try {
-      const dest=pathFor(id);
-      if(op==="clear"){rmSync(dest,{force:true});return {bytes:null};}
-      if(op==="load") {
-        if(!existsSync(dest))return {bytes:null};
-        if(statSync(dest).size>maxAvatarBytes)throw new Error("Saved avatar is too large.");
-        const bytes=new Uint8Array(readFileSync(dest)).buffer; inspectVrm(bytes);return {bytes};
+      if (typeof id !== "string" || !/^10000000-0000-4000-8000-[a-f0-9]{12}$/.test(id)) throw new Error("Invalid character.");
+      if (op === "load") return {bytes:avatars.load(id)};
+      if (op === "clear") { avatars.clear(id); return {bytes:null}; }
+      if ((op === "commit" || op === "discard") && typeof token === "string") {
+        if (op === "commit") avatars.commit(id, token);
+        else avatars.discard(id, token);
+        return {};
       }
-      if(op==="choose"){
-        const picked=await dialog.showOpenDialog(window,{title:"Import a local VRM 1.0 avatar",properties:["openFile"],filters:[{name:"VRM model",extensions:["vrm"]}]});
-        if(picked.canceled||!picked.filePaths[0])return {cancelled:true};
-        const source=picked.filePaths[0];
-        if(!statSync(source).isFile()||statSync(source).size>maxAvatarBytes)throw new Error("Choose a VRM file up to 25 MB.");
-        const bytes=new Uint8Array(readFileSync(source)).buffer;
-        inspectVrm(bytes);
-        mkdirSync(join(app.getPath("userData"),"avatars"),{recursive:true});
-        writeFileSync(dest+".pending",new Uint8Array(bytes));renameSync(dest+".pending",dest);
-        return {bytes};
+      if (op === "choose") {
+        const picked = await dialog.showOpenDialog(window,{title:"Import a local VRM 1.0 avatar",properties:["openFile"],filters:[{name:"VRM model",extensions:["vrm"]}]});
+        if(picked.canceled || !picked.filePaths[0])return {cancelled:true};
+        const bytes = readCandidate(picked.filePaths[0]);
+        return {bytes, token:avatars.stage(id, bytes)};
       }
       throw new Error("Unknown avatar operation.");
-    }catch(error){return {error:error instanceof Error?error.message:"Could not load avatar."};}
+    } catch(error) { return {error:error instanceof Error?error.message:"Could not load avatar."}; }
   });
   session.defaultSession.setPermissionCheckHandler((contents,permission,requestingOrigin,details) =>
     contents===window.webContents && requestingOrigin===origin && permission==="media" && details.mediaType==="audio");

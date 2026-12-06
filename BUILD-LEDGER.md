@@ -11,7 +11,7 @@ Scope: all numbered [work items](work-items/), with checkpoints on `rook/desktop
 | 005 PCM clock | [Worklet fixtures](evidence/WRK-005/result.md), simulated drift tests, user heard playback | Measure device-level timing and verify other open checks in result |
 | 006 Mock speech | [Reproducible spoken fixture, sample-clock mouth and cancellation tests](evidence/WRK-006/result.md); earlier Windows human playtest | Full broker speech-event integration and end-to-end interruption/failure matrix |
 | 007 Director | [Policy, renderer, scoped resync and desktop mock channel](evidence/WRK-007/result.md) | Finish motion transitions and verify optional model behavior through its route |
-| 008 Characters and history | Two scoped editable characters, paging/search and persistence; switching and stop observed | Verify rapid switching, failed avatar activation retaining previous rig, and complete offline import flow |
+| 008 Characters and history | [Two independent chats and guarded avatar replacement](evidence/WRK-008/avatar-switch-checkpoint.md) | Profile revision conflicts, broader rapid switching, final M0 checks |
 | 009 Gateway and routes | Mock/loopback/OpenAI/OpenRouter profiles, protected Windows keys and basic SSE fixtures | Full route precedence, validation/freezing, role bindings, full SSE matrix and export scrub |
 | 010 OpenAI chat | Chat Completions adapter and normalized provider fixtures | Check full refusal/error/usage/timeout/cancel matrix; label live unverified |
 | 011 OpenRouter | Adapter fixtures and user's live OpenRouter Free text turn | Check repeat finish/usage, error-only 200, partial failure and no-leak matrix |
@@ -22,7 +22,7 @@ Scope: all numbered [work items](work-items/), with checkpoints on `rook/desktop
 | 016 Windows release | Portable x64 package and four packaged E2E on last released preview | End-to-end final release gate including crash, backup, import, a11y and hardware quality |
 | 017 Telegram | Mock-only channel groundwork in 007 | Optional Telegram integration, deduplication/outbox and simulation; no live messages without authorization |
 | 018 Android feasibility | Shared packages exist | Runnable feasibility harness, lifecycle and actual performance evidence |
-| 019 VRM import | Initial bounded VRM 1.0 import and warning/fallback | Harden limits, safe asset persistence, per-model mapping preview, and failed-load rollback |
+| 019 VRM import | [Staged VRM 1.0 replacement, immutable storage and mouth capability preview](evidence/WRK-019/result.md) | Directory packages, saved mapping overrides, cleanup and broader hardware qualification |
 | 020 Push-to-talk | Hold-to-talk with permission, explicit cancel and editable draft | Physical microphone and keyboard/cancel/duplicate/permission acceptance |
 | 021 Data portability | SQLite backup and next-launch restore | Credential-free complete export/import, assets, deletion/purge and failure-preservation checks |
 | 022 Accessibility and measurement | Frame diagnostic and basic accessible controls | Full accessibility, hardware budgets and latency breakdown |

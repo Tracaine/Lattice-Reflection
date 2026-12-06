@@ -234,3 +234,47 @@ test("pins the development choice to OpenRouter Free and leaves the other charac
     await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
   }
 });
+
+test("keeps the current avatar when a candidate fails and persists valid independent choices", async () => {
+  const {writeFile}=await import("node:fs/promises");
+  const {standInVrm}=await import("../fixtures/avatar/stand-in");
+  const dir=await mkdtemp(join(tmpdir(),"open-companion-avatar-"));
+  const good=join(dir,"good.vrm");
+  const bad=join(dir,"no-geometry.vrm");
+  await writeFile(good,new Uint8Array(standInVrm("Fixture avatar",{mouth:true})));
+  await writeFile(bad,new Uint8Array(standInVrm("Broken candidate",{empty:true})));
+  const launch=()=>electron.launch({
+    executablePath:process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
+    args,timeout:10000,env:{...Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string]=>entry[1]!==undefined)),OPEN_COMPANION_TEST_DATA:join(dir,"data")},
+  });
+  try {
+    let app=await launch();
+    try {
+      const page=await app.firstWindow();
+      const selectFile=(file:string)=>app.evaluate(({dialog},path)=>{
+        dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]});
+      },file);
+      const importButton=page.getByRole("button",{name:"Import VRM",exact:true});
+      const selectedAvatar=page.getByText("Fixture avatar · Reflection fixtures · 1 mouth target",{exact:true});
+      await expect(page.getByText("Pip · built-in demonstration avatar")).toBeVisible();
+      await selectFile(good);
+      await importButton.click();
+      await expect(selectedAvatar).toBeVisible();
+      await page.getByText("3D diagnostics",{exact:true}).click();
+      await expect(page.getByLabel("Mouth").locator("option")).toHaveText(["sil","aa"]);
+      await selectFile(bad);
+      await importButton.click();
+      await expect(page.getByRole("alert")).toContainText("Invalid avatar dimensions");
+      await expect(selectedAvatar).toBeVisible();
+      const character=page.getByRole("combobox",{name:"Character",exact:true});
+      await character.selectOption({label:"Rowan"});
+      await expect(page.getByText("Pip · built-in demonstration avatar")).toBeVisible();
+      await character.selectOption({label:"Aster"});
+      await expect(selectedAvatar).toBeVisible();
+    } finally { await app.close(); }
+    app=await launch();
+    try {
+      await expect((await app.firstWindow()).getByText("Fixture avatar · Reflection fixtures · 1 mouth target",{exact:true})).toBeVisible();
+    } finally { await app.close(); }
+  } finally { await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100}); }
+});

@@ -8,16 +8,16 @@ import { ProviderKeys } from "../settings/ProviderKeys";
 import type { Activity, DesiredVisual, VisualReport } from "../../contracts/avatar-speech";
 import { parseEvent } from "../../contracts/validation";
 import { DialogueAudio, neutralFace, hasMockUtterance, mockSpeech } from "../../audio/dialogue";
-import { Stage } from "../stage/Stage";
+import { Stage, type StageHandle } from "../stage/Stage";
 import { AudioDiagnostic } from "../stage/AudioDiagnostic";
 
 type Settings = {kind:"mock"|"openai"|"openrouter"|"lmstudio";model:string;port:number;buffered:boolean;speech:boolean;voice:string};
 type DesktopState = {type:"desktop.state";profiles:CharacterProfile[];selected:string;settings:Settings;memories:Array<{id:string;text:string}>};
 type Wire = { port: MessagePort; welcome: Welcome; snapshot: Snapshot };
-type AvatarResult = {bytes?:ArrayBuffer|null;error?:string;cancelled?:boolean};
+type AvatarResult = {bytes?:ArrayBuffer|null;error?:string;cancelled?:boolean;token?:string};
 declare global {
   interface Window { companionHost: {
-    connect():void;avatar(op:"load"|"choose"|"clear",id:string):Promise<AvatarResult>;
+    connect():void;avatar(op:"load"|"choose"|"clear"|"commit"|"discard",id:string,token?:string):Promise<AvatarResult>;
     credentials(op:"status"|"save"|"remove",slot?:ProviderSlot,value?:string):Promise<CredentialReply>;
     backup?():Promise<{message?:string;error?:string}>;restore?():Promise<{message?:string;error?:string}>;
   } }
@@ -78,6 +78,8 @@ export function Chat() {
   const lastTurn=useRef("");
   const transcript=useRef<HTMLOListElement>(null);
   const assetEdit=useRef(0);
+  const stage=useRef<StageHandle|null>(null);
+  const [importing,setImporting]=useState(false);
   const draftRef=useRef<HTMLTextAreaElement>(null);
   const manage=(body:Record<string,unknown>)=>wire.current?.port.postMessage({type:"desktop.management",body});
 
@@ -229,11 +231,38 @@ export function Chat() {
   async function changeAvatar(op:"choose"|"clear"){
     const id=stateRef.current?.selected;if(!id)return;
     const seq=++assetEdit.current;
-    try{
-      const r=await window.companionHost.avatar(op,id);
-      if(seq!==assetEdit.current||stateRef.current?.selected!==id||r.cancelled)return;
-      if(r.error)setProblem(r.error);else{setProblem("");setAvatar(r.bytes??null);}
-    }catch{setProblem("Could not open the local avatar picker.");}
+    const stillCurrent=()=>seq===assetEdit.current&&stateRef.current?.selected===id;
+    let token:string|undefined;
+    setImporting(true);
+    try {
+      if (op === "choose") {
+        const r=await window.companionHost.avatar("choose",id);
+        token=r.token;
+        if(!stillCurrent()||r.cancelled)return;
+        if(r.error||!r.bytes||!token)throw Error(r.error??"Could not stage that avatar.");
+        if(!stage.current)throw Error("The avatar stage isn’t ready yet.");
+        const applied=await stage.current.replace(r.bytes,async()=>{
+          if(!stillCurrent())throw Error("The selected character changed.");
+          stopVoice();
+          const result=await window.companionHost.avatar("commit",id,token);
+          if(result.error)throw Error(result.error);
+        });
+        if(applied&&stillCurrent()){setProblem("");setAvatar(r.bytes);}
+      } else {
+        if(!stage.current)throw Error("The avatar stage isn’t ready yet.");
+        const applied=await stage.current.replace(null,async()=>{
+          if(!stillCurrent())throw Error("The selected character changed.");
+          stopVoice();
+          const result=await window.companionHost.avatar("clear",id);
+          if(result.error)throw Error(result.error);
+        });
+        if(applied&&stillCurrent()){setProblem("");setAvatar(null);}
+      }
+    }catch(error){if(stillCurrent())setProblem(error instanceof Error ? error.message : "Could not prepare that avatar.");}
+    finally{
+      if(token)void window.companionHost.avatar("discard",id,token).catch(()=>{});
+      setImporting(false);
+    }
   }
   async function toggleAudio(){
     if(audioEnabled.current){audioEnabled.current=false;setAudioOn(false);stopVoice();return;}
@@ -309,15 +338,15 @@ export function Chat() {
   return <div className="desktop-layout">
     <aside>
       <p className="eyebrow">LATTICE REFLECTION</p>
-      <Stage key={selected?.id} avatar={avatar} desired={desired} epoch={epoch} onReport={reportVisual}
+      <Stage key={selected?.id} ref={stage} avatar={avatar} desired={desired} epoch={epoch} onReport={reportVisual}
         face={()=>audio.current?.face??neutralFace}/>
       <div className="stage controls">
         <div className="row"><button onClick={toggleAudio}>{audioOn?"Mute voice":"Enable voice"}</button>
         <button onClick={()=>{stopVoice();cancelCapture();command("turn.interrupt",{reason:"stop_button"});}}>Stop</button></div>
         <label>Voice volume <input type="range" min="0" max="1" step=".05" value={volume} onChange={e=>setVolume(Number(e.target.value))}/></label>
         <output aria-live="polite">{voiceStatus}</output>
-        <div className="row"><button disabled={!selected} onClick={()=>void changeAvatar("choose")}>Import VRM</button>
-        <button disabled={!selected||!avatar} onClick={()=>void changeAvatar("clear")}>Use Pip</button></div>
+        <div className="row"><button disabled={!selected||importing||pending||recording} onClick={()=>void changeAvatar("choose")}>Import VRM</button>
+        <button disabled={!selected||!avatar||importing||pending||recording} onClick={()=>void changeAvatar("clear")}>Use Pip</button></div>
         <AudioDiagnostic/>
         <details><summary>Activity diagnostics</summary>
           <output aria-label="Actual avatar activity">{actualVisual
@@ -338,7 +367,7 @@ export function Chat() {
         <p>{state?.settings.kind==="mock"?"Offline mock conversation":
           state?.settings.kind==="openrouter"&&state.settings.model===OPENROUTER_FREE_MODEL?
             "OpenRouter Free · "+OPENROUTER_FREE_MODEL:`${state?.settings.kind??"Connecting"} · ${state?.settings.model??""}`}</p>
-        {state&&<div className="character-picker"><label htmlFor="character-picker">Character</label> <select id="character-picker" value={state.selected} disabled={pending||recording} onChange={e=>{stopVoice();setProblem("");manage({op:"select",characterId:e.target.value});}}>
+        {state&&<div className="character-picker"><label htmlFor="character-picker">Character</label> <select id="character-picker" value={state.selected} disabled={pending||recording||importing} onChange={e=>{stopVoice();setProblem("");manage({op:"select",characterId:e.target.value});}}>
           {state.profiles.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></div>}
       </header>
       <ol ref={transcript} aria-label="Transcript" aria-live="polite">

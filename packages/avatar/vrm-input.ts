@@ -22,7 +22,7 @@ export function inspectVrm(bytes: ArrayBuffer) {
     if(Object.hasOwn(item,"uri")) throw new Error("External or encoded file references are not allowed.");
     for(const child of Object.values(item)) if(typeof child==="object" && child) all.push(child);
   }
-  for(const [key,limit] of Object.entries({nodes:1024,meshes:256,images:32,materials:128,accessors:2048,bufferViews:2048,animations:0})) {
+  for(const [key,limit] of Object.entries({nodes:1024,meshes:256,images:32,materials:64,skins:32,accessors:2048,bufferViews:2048,animations:0})) {
     if(doc[key]!=null && (!Array.isArray(doc[key]) || doc[key].length>limit)) throw new Error("Model exceeds the desktop import limits ("+key+").");
   }
   for(const view of doc.bufferViews??[]){
@@ -32,6 +32,39 @@ export function inspectVrm(bytes: ArrayBuffer) {
   for(const accessor of doc.accessors??[]){
     if(!Number.isInteger(accessor.count)||accessor.count<0||accessor.count>500000)throw new Error("Model geometry is too large.");
   }
+  const joints = new Set<number>();
+  for (const skin of doc.skins??[]) {
+    if (!Array.isArray(skin.joints)) throw new Error("Invalid avatar skeleton.");
+    for (const joint of skin.joints) {
+      if (!Number.isSafeInteger(joint) || joint < 0 || !doc.nodes?.[joint]) throw new Error("Invalid avatar joint.");
+      joints.add(joint);
+      if (joints.size > 256) throw new Error("The model exceeds 256 bones.");
+    }
+  }
+  const meshTriangles = (doc.meshes??[]).map((mesh: {primitives?: unknown}) => {
+    if (!Array.isArray(mesh.primitives) || !mesh.primitives.length || mesh.primitives.length > 256) throw new Error("Invalid model mesh.");
+    let total = 0;
+    for (const primitive of mesh.primitives) {
+      const mode = primitive.mode ?? 4;
+      if (primitive.targets != null && (!Array.isArray(primitive.targets) || primitive.targets.length > 256)) {
+        throw new Error("The model has too many expression targets.");
+      }
+      const count = doc.accessors?.[primitive.indices ?? primitive.attributes?.POSITION]?.count;
+      if (!Number.isSafeInteger(count) || count < 0 || ![0,1,2,3,4,5,6].includes(mode)) throw new Error("Invalid model primitive.");
+      total += mode === 4 ? Math.ceil(count/3) : mode === 5 || mode === 6 ? Math.max(0,count-2) : 0;
+      if (total > 200000) throw new Error("The model exceeds 200,000 triangles.");
+    }
+    return total;
+  });
+  let triangles = 0;
+  for (const node of doc.nodes??[]) {
+    if (node.mesh == null) continue;
+    const n = meshTriangles[node.mesh];
+    if (!Number.isSafeInteger(node.mesh) || n === undefined) throw new Error("Invalid avatar mesh reference.");
+    triangles += n;
+    if (triangles > 200000) throw new Error("The model exceeds 200,000 triangles.");
+  }
+  let decodedBytes = 0;
   // Bound decoded image sizes before Three loads any textures. Only embedded PNG/JPEG.
   for(const image of doc.images??[]){
     const view=doc.bufferViews?.[image.bufferView];
@@ -49,6 +82,8 @@ export function inspectVrm(bytes: ArrayBuffer) {
       }
     }
     if(!width||!height||width>4096||height>4096)throw new Error("Embedded textures must be PNG/JPEG up to 4096×4096.");
+    decodedBytes += width*height*4;
+    if (decodedBytes > 256*1024*1024) throw new Error("The model exceeds the decoded texture budget.");
   }
   return {name: typeof vrm.meta?.name==="string"?vrm.meta.name.slice(0,100):"Imported VRM",
     authors: Array.isArray(vrm.meta?.authors)?vrm.meta.authors.filter((x:unknown)=>typeof x==="string").slice(0,10).map((x:string)=>x.slice(0,100)):[]};

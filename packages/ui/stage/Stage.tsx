@@ -1,16 +1,28 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import type { DesiredVisual, MouthShape, VisualReport } from "../../contracts/avatar-speech";
 import { demoManifest, mouthShapes } from "../../avatar/demo";
 import { loadImported } from "../../avatar/imported";
 import type { Face } from "../../audio/dialogue";
+import { PreparedSlot } from "../../avatar-import/prepared-slot";
 import { DemoAvatar, makeRenderer } from "../../avatar/runtime";
 
-export function Stage({avatar,face,desired,epoch,onReport}:{
+export type StageHandle = { replace:(bytes:ArrayBuffer|null, save:()=>Promise<void>)=>Promise<boolean> };
+export function Stage({avatar,face,desired,epoch,onReport,ref}:{
   avatar:ArrayBuffer|null; face:()=>Face; desired:DesiredVisual|null; epoch:number;
-  onReport:(epoch:number,report:VisualReport)=>void;
+  onReport:(epoch:number,report:VisualReport)=>void; ref?:Ref<StageHandle>;
 }) {
-  const inputs = useRef({face,desired,epoch,onReport});
-  inputs.current={face,desired,epoch,onReport};
+  const inputs = useRef({avatar,face,desired,epoch,onReport});
+  inputs.current={avatar,face,desired,epoch,onReport};
+  const command = useRef<StageHandle["replace"]|null>(null);
+  const safeReplace = (bytes:ArrayBuffer|null,save:()=>Promise<void>) => {
+    if (!command.current) return Promise.reject(new Error("The avatar stage isn’t ready yet."));
+    return command.current(bytes, save);
+  };
+  useImperativeHandle(ref, () => ({replace:safeReplace}), []);
+  useEffect(() => {
+    // Also handles an avatar loaded from disk after the character stage mounts.
+    void command.current?.(avatar, async()=>{}).catch(()=>setStatus("Saved VRM could not render. Showing the current avatar."));
+  }, [avatar]);
   const canvas = useRef<HTMLCanvasElement>(null);
   const preview = useRef({ shape: "sil" as MouthShape, blink: false });
   const samples = useRef<number[] | null>(null);
@@ -18,6 +30,8 @@ export function Stage({avatar,face,desired,epoch,onReport}:{
   const [status, setStatus] = useState("Preparing Pip");
   const [benchmark, setBenchmark] = useState("");
   const [ready, setReady] = useState(false);
+  const [mouthTargets,setMouthTargets]=useState<readonly MouthShape[]>(mouthShapes);
+  const [blinkAvailable,setBlinkAvailable]=useState(true);
 
   useEffect(() => {
     const surface = canvas.current!;
@@ -25,7 +39,10 @@ export function Stage({avatar,face,desired,epoch,onReport}:{
     const controller = new AbortController();
     let renderer: ReturnType<typeof makeRenderer> | undefined;
     let request = 0;
-    let imported:Awaited<ReturnType<typeof loadImported>> | undefined;
+    type Imported = Awaited<ReturnType<typeof loadImported>>;
+    let imported:Imported|null = null;
+    const slot = new PreparedSlot<Imported>(rig=>rig.dispose());
+    let activeBytes:ArrayBuffer|null = null;
     let lastFrame = 0;
     let lost = false;
     let lastReport = "";
@@ -40,6 +57,8 @@ export function Stage({avatar,face,desired,epoch,onReport}:{
       event.preventDefault();
       lost = true;
       runtime.contextLost();
+      slot.invalidate();
+      command.current=null;
       delete surface.dataset.speaking;
       delete surface.dataset.activity;
       const current = inputs.current;
@@ -66,21 +85,38 @@ export function Stage({avatar,face,desired,epoch,onReport}:{
         let rigEpoch = inputs.current.epoch;
         await runtime.activate(rigEpoch);
         if (controller.signal.aborted || lost) return;
-        let name = `${demoManifest.name} · built-in demonstration avatar`;
-        if (avatar) {
-          try {
-            const candidate=await loadImported(avatar);
-            if(controller.signal.aborted||lost){candidate.dispose();return;}
-            imported=candidate;
-            const demo=runtime.scene.children.find(object=>object.type === "Group");
-            if(demo)demo.visible=false;
-            runtime.scene.add(candidate.vrm.scene);
-            name=candidate.info.name+(candidate.info.authors.length?" · "+candidate.info.authors.join(", "):"")+
-              ` · ${candidate.available.length-1} mouth targets`;
-          } catch { name="VRM could not render. Showing Pip instead."; }
-        }
+        const demo = runtime.scene.children.find(object=>object.type === "Group");
+        const defaultName = `${demoManifest.name} · built-in demonstration avatar`;
+        const replace:StageHandle["replace"] = async (bytes, save) => {
+          if (lost || controller.signal.aborted) return false;
+          if (bytes === activeBytes) { slot.invalidate(); await save(); return true; }
+          return slot.replace(
+            async()=>bytes ? await loadImported(bytes) : null,
+            save,
+            candidate => {
+              if (demo) demo.visible = !candidate;
+              if (candidate) runtime.scene.add(candidate.vrm.scene);
+              imported = candidate;
+              activeBytes = bytes;
+              lastReport = "";
+              preview.current = {shape:"sil", blink:false};
+              setMouthTargets(candidate?.available ?? mouthShapes);
+              setBlinkAvailable(candidate?.blinkAvailable ?? true);
+              const count = candidate ? candidate.available.length - 1 : 0;
+              setStatus(candidate ? candidate.info.name +
+                (candidate.info.authors.length ? " · "+candidate.info.authors.join(", ") : "") +
+                ` · ${count} mouth target${count===1?"":"s"}` + (count === 0 ? " · Voice plays without lip sync" : "") : defaultName);
+            },
+          );
+        };
+        command.current = replace;
         setReady(true);
-        setStatus(name);
+        setStatus(defaultName);
+        setMouthTargets(mouthShapes);
+        setBlinkAvailable(true);
+        void replace(inputs.current.avatar, async()=>{}).catch(()=>{
+          if (!controller.signal.aborted && !lost) setStatus("Saved VRM could not render. Showing Pip instead.");
+        });
         const frame = (time: number) => {
           const current = inputs.current;
           if (current.epoch !== rigEpoch) {
@@ -152,20 +188,21 @@ export function Stage({avatar,face,desired,epoch,onReport}:{
       observer.disconnect();
       surface.removeEventListener("webglcontextlost", onLost);
       surface.removeEventListener("webglcontextrestored", onRestored);
-      imported?.dispose();
+      command.current=null;
+      slot.dispose();
       runtime.dispose();
       renderer?.dispose();
     };
-  }, [generation, avatar]);
+  }, [generation]);
 
   return <section className="stage" aria-label="Avatar stage">
     <canvas ref={canvas} aria-label="Pip demonstration avatar" />
     <p>{status}</p>
     <details><summary>3D diagnostics</summary><label>Mouth <select disabled={!ready} defaultValue="sil"
       onChange={event => { preview.current.shape = event.target.value as MouthShape; }}>
-      {mouthShapes.map(shape => <option key={shape}>{shape}</option>)}
+      {mouthTargets.map(shape => <option key={shape}>{shape}</option>)}
     </select></label>
-    <label><input type="checkbox" disabled={!ready}
+    <label><input type="checkbox" disabled={!ready||!blinkAvailable}
       onChange={event => { preview.current.blink = event.target.checked; }} /> Close eyes</label>
     <button onClick={() => { setBenchmark(""); reload(value => value + 1); }}>Reload rig</button>
     <button disabled={!ready} onClick={() => { samples.current = []; setBenchmark("Measuring 300 frames…"); }}>Measure frames</button>

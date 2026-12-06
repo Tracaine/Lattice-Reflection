@@ -21,7 +21,8 @@ export async function loadImported(bytes: ArrayBuffer) {
   const mgr = vrm.expressionManager;
   const names = {sil:"",aa:"aa",ih:"ih",ou:"ou",ee:"ee",oh:"oh"};
   const available = (Object.keys(names) as MouthShape[]).filter(x=>x==="sil"||!!mgr?.getExpression(names[x]));
-  return {info, vrm, available, apply(shape:MouthShape,weight:number,blink:number,dt:number){
+  const blinkAvailable=["blink","blinkLeft","blinkRight"].some(name=>!!mgr?.getExpression(name));
+  return {info, vrm, available, blinkAvailable, apply(shape:MouthShape,weight:number,blink:number,dt:number){
     for(const mouth of available){if(mouth!=="sil")mgr?.setValue(names[mouth],mouth===shape?weight:0);}
     if(mgr?.getExpression("blink"))mgr.setValue("blink",blink);
     else for(const eye of ["blinkLeft","blinkRight"])if(mgr?.getExpression(eye))mgr.setValue(eye,blink);

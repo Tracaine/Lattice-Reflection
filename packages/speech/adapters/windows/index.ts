@@ -3,12 +3,16 @@ import { isAbsolute, join } from "node:path";
 
 const script = `
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Speech
-$text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
-$speech = New-Object System.Speech.Synthesis.SpeechSynthesizer
-$stream = New-Object System.IO.MemoryStream
+try { Add-Type -AssemblyName System.Speech } catch { exit 11 }
 try {
-  $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(24000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
+  $speech = [System.Speech.Synthesis.SpeechSynthesizer]::new()
+  if (@($speech.GetInstalledVoices() | Where-Object Enabled).Count -eq 0) { exit 12 }
+} catch { exit 12 }
+$stream = [System.IO.MemoryStream]::new()
+try {
+  $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
+  $format = [System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(
+    24000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
   $speech.SetOutputToWaveStream($stream, $format)
   $speech.Speak($text)
   $speech.SetOutputToNull()
@@ -16,7 +20,7 @@ try {
   $stdout = [Console]::OpenStandardOutput()
   $stdout.Write($bytes, 0, $bytes.Length)
   $stdout.Flush()
-} finally {
+} catch { exit 13 } finally {
   $speech.Dispose()
   $stream.Dispose()
 }
@@ -54,10 +58,15 @@ export async function speakWindows(text: string, signal: AbortSignal): Promise<A
   if (!excerpt) throw new Error("There is no text to speak.");
   const wave = await new Promise<Buffer>((resolve, reject) => {
     const child = execFile(join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
       { encoding: "buffer", windowsHide: true, timeout: 15_000, maxBuffer: 4_000_000, signal },
       (error, stdout) => error
-        ? reject(new Error("Windows voice could not speak this reply. Check that a desktop voice is installed."))
+        ? reject(new Error(
+          error.code === 11 ? "The Windows desktop speech engine is unavailable." :
+          error.code === 12 ? "No compatible Windows desktop voice is available." :
+          error.code === 13 ? "The Windows speech engine could not synthesize audio." :
+          "Windows voice did not start or finish."
+        ))
         : resolve(stdout));
     child.stdin?.on("error", () => { /* execFile reports failed or cancelled processes. */ });
     child.stdin?.end(Buffer.from(excerpt, "utf8").toString("base64"), "ascii");

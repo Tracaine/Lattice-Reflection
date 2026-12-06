@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { directBackend, type Route } from "../../packages/inference/adapters/compatible";
 import type { BackendEvent, BackendTurnRequest } from "../../packages/contracts/backend";
+import { errorOnly, partialThenError, repeatedFinish, textThenLateChunk } from "../fixtures/providers/openrouter/wire";
 
 const request: BackendTurnRequest = {
   scope: { characterId:"c", conversationId:"s", channelId:"desktop", turnId:"t" },
@@ -45,6 +46,26 @@ describe("compatible dialogue provider",()=>{
     vi.stubGlobal("fetch",fetch);
     expect((await run({...route,buffered:true})).at(-1)).toEqual({kind:"response.finished",outcome:"limited"});
     expect((await run()).at(-1)?.kind).toBe("response.failed");
+  });
+  it.each([false, true])("cancels a pending body read (buffered=%s)", async (buffered) => {
+    const stop = new AbortController();
+    let beginRead!: () => void;
+    const reading = new Promise<void>(resolve => { beginRead = resolve; });
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream({
+      pull() { beginRead(); },
+      cancel,
+    }, { highWaterMark: 0 }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+    const result = run({ ...route, buffered }, stop.signal);
+    await reading;
+    stop.abort();
+    expect(await result).toEqual([
+      { kind: "response.started", externalResponseId: null },
+      { kind: "response.cancelled" },
+    ]);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(response.body!.locked).toBe(false);
   });
   it("never sends a hosted request without a key or retries a cancelled turn",async()=>{
     const fetch=vi.fn().mockImplementation((_url,init:RequestInit)=>{
@@ -93,5 +114,59 @@ describe("OpenRouter Free development route",()=>{
     expect(fetch).not.toHaveBeenCalled();
     await run({...free,model:"explicit/custom"},undefined,"fixture-key");
     expect(JSON.parse(fetch.mock.calls[0]![1].body)).not.toHaveProperty("provider");
+  });
+});
+
+describe("OpenRouter desktop backend offline regression fixtures",()=>{
+  const custom:Route={kind:"openrouter",port:1234,model:"author/exact-model:variant",buffered:false};
+
+  it("preserves the exact custom model ID and ignores heartbeat and repeated finish frames",async()=>{
+    const fetch=vi.fn().mockResolvedValue(stream(...repeatedFinish));
+    vi.stubGlobal("fetch",fetch);
+    const events=await run(custom,undefined,"fixture-key");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const body=JSON.parse(fetch.mock.calls[0]![1].body);
+    expect(body.model).toBe(custom.model);
+    expect(body).not.toHaveProperty("provider");
+    expect(events).toEqual([
+      {kind:"response.started",externalResponseId:null},
+      {kind:"text.delta",index:0,text:"Ready"},
+      {kind:"response.finished",outcome:"completed"},
+    ]);
+    expect(events.filter(event=>event.kind==="response.finished")).toHaveLength(1);
+    expect(JSON.stringify(events)).not.toMatch(/private-provider|private\/upstream-model|provider|routing/);
+  });
+
+  it("fails on an error-only HTTP 200 without leaking upstream details",async()=>{
+    const fetch=vi.fn().mockResolvedValue(stream(...errorOnly));
+    vi.stubGlobal("fetch",fetch);
+    const events=await run(custom,undefined,"fixture-key");
+    expect(events.map(event=>event.kind)).toEqual(["response.started","response.failed"]);
+    expect(JSON.stringify(events)).not.toMatch(/private-provider|private routing details/);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps partial text and fails when a later 200-stream frame is an error",async()=>{
+    const fetch=vi.fn().mockResolvedValue(stream(...partialThenError));
+    vi.stubGlobal("fetch",fetch);
+    const events=await run(custom,undefined,"fixture-key");
+    expect(events.map(event=>event.kind)).toEqual(["response.started","text.delta","response.failed"]);
+    expect(events[1]).toEqual({kind:"text.delta",index:0,text:"Partial"});
+    expect(JSON.stringify(events)).not.toMatch(/must not display|private routing details/);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a queued late chunk after the turn is cancelled",async()=>{
+    const fetch=vi.fn().mockResolvedValue(stream(...textThenLateChunk));
+    vi.stubGlobal("fetch",fetch);
+    const stop=new AbortController();
+    const events:BackendEvent[]=[];
+    for await(const event of directBackend(custom,"fixture-key").runTurn(request,stop.signal)){
+      events.push(event);
+      if(event.kind==="text.delta") stop.abort();
+    }
+    expect(events.map(event=>event.kind)).toEqual(["response.started","text.delta","response.cancelled"]);
+    expect(events.some(event=>event.kind==="text.delta" && event.text==="Late")).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

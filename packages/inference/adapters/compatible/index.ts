@@ -56,6 +56,10 @@ export function directBackend(route: Route, key?: string|(() => Promise<string|u
             ...(route.kind === "openai" ? { store: false } : {}),
           }),
         });
+        if (signal.aborted) {
+          void response.body?.cancel().catch(() => {});
+          signal.throwIfAborted();
+        }
         if (!response.ok || !response.body) {
           if (freeRouter) {
             if ([401,403].includes(response.status))
@@ -67,13 +71,18 @@ export function directBackend(route: Route, key?: string|(() => Promise<string|u
           }
           throw new Error(`Provider returned HTTP ${response.status}.`);
         }
-        yield { kind: "response.started", externalResponseId: null };
         const reader = response.body.getReader();
-        const decode = new TextDecoder("utf-8", { fatal: true });
+        const cancelRead = () => { void reader.cancel().catch(() => {}); };
+        signal.addEventListener("abort", cancelRead, { once: true });
         try {
+          signal.throwIfAborted();
+          yield { kind: "response.started", externalResponseId: null };
+          const decode = new TextDecoder("utf-8", { fatal: true });
           let buffer = "", lines: string[] = [], endMarker = false;
           while (true) {
+            signal.throwIfAborted();
             const { value, done } = await reader.read();
+            signal.throwIfAborted();
             if (done) { buffer += decode.decode(); break; }
             buffer += decode.decode(value, {stream:true});
             if (buffer.length > 2_097_152) throw new Error("Provider frame is too large.");
@@ -85,7 +94,11 @@ export function directBackend(route: Route, key?: string|(() => Promise<string|u
               if (line.startsWith("data:")) lines.push(line.slice(5).replace(/^ /, ""));
               if (lines.length > 2048 || lines.reduce((n,l)=>n+l.length,0)>1_048_576) throw new Error("Provider event is too large.");
               if (!line && lines.length) {
-                for (const event of handle(lines.join("\n"))) yield event;
+                for (const event of handle(lines.join("\n"))) {
+                  yield event;
+                  // The caller can stop while consuming this delta, even if the next frame is already decoded.
+                  signal.throwIfAborted();
+                }
                 if (lines.includes("[DONE]")) { endMarker = true; buffer = ""; lines = []; break; }
                 lines = [];
               }
@@ -98,10 +111,15 @@ export function directBackend(route: Route, key?: string|(() => Promise<string|u
             if (buffer.startsWith("data:")) lines.push(buffer.slice(5).trim());
             for (const event of handle(lines.join("\n"))) yield event;
           }
+          signal.throwIfAborted();
           if (!completed) throw new Error("Provider stream ended without a completion marker.");
           if (!index) throw new Error("The configured model returned no readable text.");
           yield { kind: "response.finished", outcome: reason };
-        } finally { void reader.cancel().catch(() => {}); reader.releaseLock(); }
+        } finally {
+          signal.removeEventListener("abort", cancelRead);
+          cancelRead();
+          reader.releaseLock();
+        }
       } catch (error) {
         if (stop.aborted) { yield { kind: "response.cancelled" }; return; }
         const message = error instanceof Error && !["TypeError","SyntaxError","TimeoutError"].includes(error.name) ?

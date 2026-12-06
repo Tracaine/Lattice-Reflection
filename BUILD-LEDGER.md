@@ -14,8 +14,8 @@ Scope: all numbered [work items](work-items/), with checkpoints on `rook/desktop
 | 008 Characters and history | [Two independent chats and guarded avatar replacement](evidence/WRK-008/avatar-switch-checkpoint.md) | Broader rapid switching, final M0 checks |
 | 009 Gateway and routes | Mock/loopback/OpenAI/OpenRouter profiles, protected Windows keys and basic SSE fixtures | Full route precedence, validation/freezing, role bindings, full SSE matrix and export scrub |
 | 010 OpenAI chat | Chat Completions adapter and normalized provider fixtures | Check full refusal/error/usage/timeout/cancel matrix; label live unverified |
-| 011 OpenRouter | Adapter fixtures and user's live OpenRouter Free text turn | Check repeat finish/usage, error-only 200, partial failure and no-leak matrix |
-| 012 LM Studio | Explicit loopback and packaged Windows local fixture including token | Finish buffered profile and failure matrix; test LM Studio itself separately |
+| 011 OpenRouter | [Offline normalization and cancellation regression](evidence/WRK-011/result.md); live OpenRouter Free text turn | Normalize usage; qualify companion-event privacy and full integration |
+| 012 LM Studio | [Packaged Windows smoke with live Gemory](evidence/WRK-012/result.md); local token fixture | Finish buffered profile and failure matrix |
 | 013 Reviewed memory | Scoped reviewed notes and basic lexical retrieval | Proposal lifecycle, source invalidation, channel-aware context budgeting and diary |
 | 014 Real speech | Independent OpenAI speech wire adapters and fixture tests | Full service/segment credit and timing matrix; optional live quality evidence requires explicit configuration |
 | 015 External session | In-process mapped text/PCM fixture and no replay checks | Complete desktop seam, actual playback/no-double-TTS parity, and reconnect checks |

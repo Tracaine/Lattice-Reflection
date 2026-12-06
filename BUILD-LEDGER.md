@@ -11,7 +11,7 @@ Scope: all numbered [work items](work-items/), with checkpoints on `rook/desktop
 | 005 PCM clock | [Worklet fixtures](evidence/WRK-005/result.md), simulated drift tests, user heard playback | Measure device-level timing and verify other open checks in result |
 | 006 Mock speech | [Reproducible spoken fixture, sample-clock mouth and cancellation tests](evidence/WRK-006/result.md); earlier Windows human playtest | Full broker speech-event integration and end-to-end interruption/failure matrix |
 | 007 Director | [Policy, renderer, scoped resync and desktop mock channel](evidence/WRK-007/result.md) | Finish motion transitions and verify optional model behavior through its route |
-| 008 Characters and history | [Two independent chats and guarded avatar replacement](evidence/WRK-008/avatar-switch-checkpoint.md) | Profile revision conflicts, broader rapid switching, final M0 checks |
+| 008 Characters and history | [Two independent chats and guarded avatar replacement](evidence/WRK-008/avatar-switch-checkpoint.md) | Broader rapid switching, final M0 checks |
 | 009 Gateway and routes | Mock/loopback/OpenAI/OpenRouter profiles, protected Windows keys and basic SSE fixtures | Full route precedence, validation/freezing, role bindings, full SSE matrix and export scrub |
 | 010 OpenAI chat | Chat Completions adapter and normalized provider fixtures | Check full refusal/error/usage/timeout/cancel matrix; label live unverified |
 | 011 OpenRouter | Adapter fixtures and user's live OpenRouter Free text turn | Check repeat finish/usage, error-only 200, partial failure and no-leak matrix |

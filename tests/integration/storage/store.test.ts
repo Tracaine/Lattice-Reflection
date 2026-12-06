@@ -103,3 +103,16 @@ describe("transactional transcript", () => {
     }
   });
 });
+
+it("saves profile and route together without overwriting a newer edit or another character", () => {
+  const store=seeded(path);
+  try {
+    const edit={name:"Changed",biography:"Current biography",instructions:"Current instructions"};
+    expect(store.saveDesktopProfile(profile.id,1,edit,'{"kind":"mock"}')).toMatchObject({revision:2,...edit});
+    expect(()=>store.saveDesktopProfile(profile.id,1,{...edit,name:"Stale"},'{"kind":"openai"}')).toThrow(StorageConflict);
+    expect(store.route(profile.id)).toBe('{"kind":"mock"}');
+    expect(store.getProfile(profile.id)).toMatchObject({revision:2,...edit});
+    expect(()=>store.saveDesktopProfile("different-character",2,edit,'{"kind":"openai"}')).toThrow(StorageConflict);
+    expect(store.route("different-character")).toBeUndefined();
+  } finally { store.close(); }
+});

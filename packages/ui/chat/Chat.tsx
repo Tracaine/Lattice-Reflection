@@ -50,6 +50,7 @@ export function Chat() {
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState("");
+  const [profileConflict,setProfileConflict]=useState("");
   const [voiceStatus,setVoiceStatus]=useState("");
   const [ready,setReady]=useState(false);
   const [state,setState]=useState<DesktopState|null>(null);
@@ -123,6 +124,7 @@ export function Chat() {
         if(stateRef.current?.selected!==data.selected){capture.current?.stop(false);dictation.current=null;void asset(data.selected);setHistory(null);setBefore(null);setMemory("");setEditMemory(null);}
         stateRef.current=data;setState(data);return true;
       }
+      if(data.type==="desktop.profile.conflict"){setProfileConflict(data.message);return true;}
       if(data.type==="desktop.error"){setProblem(data.message);return true;}
       if(data.type==="desktop.history"){setHistory(data.hits);setBefore(data.next);return true;}
       if(data.type==="desktop.pcm"){
@@ -367,7 +369,7 @@ export function Chat() {
         <p>{state?.settings.kind==="mock"?"Offline mock conversation":
           state?.settings.kind==="openrouter"&&state.settings.model===OPENROUTER_FREE_MODEL?
             "OpenRouter Free · "+OPENROUTER_FREE_MODEL:`${state?.settings.kind??"Connecting"} · ${state?.settings.model??""}`}</p>
-        {state&&<div className="character-picker"><label htmlFor="character-picker">Character</label> <select id="character-picker" value={state.selected} disabled={pending||recording||importing} onChange={e=>{stopVoice();setProblem("");manage({op:"select",characterId:e.target.value});}}>
+        {state&&<div className="character-picker"><label htmlFor="character-picker">Character</label> <select id="character-picker" value={state.selected} disabled={pending||recording||importing} onChange={e=>{stopVoice();setProblem("");setProfileConflict("");manage({op:"select",characterId:e.target.value});}}>
           {state.profiles.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></div>}
       </header>
       <ol ref={transcript} aria-label="Transcript" aria-live="polite">
@@ -396,7 +398,7 @@ export function Chat() {
           <form key={selected.id+"-"+selected.revision} onSubmit={e=>{
             e.preventDefault();const f=new FormData(e.currentTarget);const str=(k:string)=>String(f.get(k)??"");
             const free=str("provider")===OPENROUTER_FREE_PRESET;
-            manage({op:"profile",name:str("name"),biography:str("bio"),instructions:str("instructions"),
+            manage({op:"profile",characterId:selected.id,expectedRevision:selected.revision,name:str("name"),biography:str("bio"),instructions:str("instructions"),
               settings:{kind:free?"openrouter":str("provider"),model:free?OPENROUTER_FREE_MODEL:str("model"),port:Number(str("port")),buffered:f.has("buffered"),speech:f.has("speech"),voice:str("voice")}});
             setProblem("");
           }}>
@@ -409,7 +411,9 @@ export function Chat() {
             <label><input type="checkbox" name="speech" defaultChecked={state.settings.speech}/> Enable independent OpenAI speech (may incur API charges)</label>
             <label>Speech voice ID <input name="voice" defaultValue={state.settings.voice} maxLength={40} required/></label>
             <p>Hosted dialogue sends your inputs, recent conversation, and relevant reviewed memories to the selected provider. OpenAI speech sends replies for synthesis and sends microphone audio only after you record it. Keys are managed under Provider keys.</p>
-            <button disabled={pending}>Save character settings</button>
+            {profileConflict&&<p role="alert">{profileConflict} Copy any unsaved edits before reloading the settings.</p>}
+            {profileConflict&&<button type="button" onClick={()=>{setProfileConflict("");manage({op:"load"});}}>Reload character settings</button>}
+            <button disabled={pending||!!profileConflict}>Save character settings</button>
           </form>
         </details>
         <ProviderKeys disabled={pending||recording} command={window.companionHost.credentials}/>

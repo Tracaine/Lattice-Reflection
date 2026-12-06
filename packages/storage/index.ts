@@ -55,12 +55,19 @@ export class CompanionStore {
     return JSON.parse(String(row.profileJson)) as CharacterProfile;
   }
 
-  saveProfile(id: string, update: Pick<CharacterProfile, "name" | "biography" | "instructions">): CharacterProfile {
-    const prev = this.getProfile(id);
-    const next = { ...prev, ...update, revision: prev.revision + 1 };
-    this.db.prepare("UPDATE characters SET revision = ?, name = ?, profileJson = ?, updatedAtMs = ? WHERE id = ?")
-      .run(next.revision, next.name, JSON.stringify(next), this.now(), id);
-    return next;
+  saveDesktopProfile(id: string, expectedRevision: number,
+    update: Pick<CharacterProfile, "name" | "biography" | "instructions">, settings: string): CharacterProfile {
+    return this.transaction(() => {
+      const prev = this.getProfile(id);
+      if (prev.revision !== expectedRevision) throw new StorageConflict("Character settings changed since you opened them.");
+      const next = { ...prev, ...update, revision: prev.revision + 1 };
+      const changed = this.db.prepare(`UPDATE characters SET revision = ?, name = ?, profileJson = ?, updatedAtMs = ?
+        WHERE id = ? AND revision = ? AND deletedAtMs IS NULL`)
+        .run(next.revision, next.name, JSON.stringify(next), this.now(), id, expectedRevision);
+      if (changed.changes !== 1) throw new StorageConflict("Character settings are unavailable.");
+      this.setRoute(id, settings);
+      return next;
+    })();
   }
 
   route(id: string): string | undefined {

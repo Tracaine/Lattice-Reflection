@@ -6,7 +6,7 @@ import seed from "../../../examples/mock-configuration.json";
 import type { SeedConfiguration } from "../../../packages/contracts/management";
 import type { ResolvedBinding } from "../../../packages/contracts/inference";
 import type { Welcome } from "../../../packages/contracts/companion";
-import { CompanionStore } from "../../../packages/storage";
+import { CompanionStore, StorageConflict } from "../../../packages/storage";
 import { directBackend, mockRoute } from "../../../packages/inference/adapters/compatible";
 import { builtinMock } from "../../../packages/session-backends/builtin";
 import { openAISpeech } from "../../../packages/speech/adapters/openai";
@@ -52,7 +52,7 @@ const op = z.discriminatedUnion("op", [
   z.strictObject({op:z.literal("load")}),
   z.strictObject({op:z.literal("visual.simulate"), event:z.enum(["connected","incoming","reply_processing","reply_sent"])}),
   z.strictObject({op:z.literal("select"), characterId:id}),
-  z.strictObject({op:z.literal("profile"), name:z.string().trim().min(1).max(80), biography:z.string().max(6000), instructions:z.string().max(12000), settings:routeSchema}),
+  z.strictObject({op:z.literal("profile"), characterId:id, expectedRevision:z.number().int().positive(), name:z.string().trim().min(1).max(80), biography:z.string().max(6000), instructions:z.string().max(12000), settings:routeSchema}),
   z.strictObject({op:z.literal("memory.put"), id:id, text:z.string().trim().min(1).max(2000)}),
   z.strictObject({op:z.literal("memory.delete"), id:id}),
   z.strictObject({op:z.literal("history"), query:z.string().max(200), before:z.number().int().positive()}),
@@ -132,8 +132,14 @@ process.parentPort.on("message", event => {
     }
     if (cmd.op === "profile") {
       if (cmd.settings.kind!=="mock" && !cmd.settings.model) throw new Error("Enter an exact model ID.");
-      store.saveProfile(current.characterId,{name:cmd.name,biography:cmd.biography,instructions:cmd.instructions});
-      store.setRoute(current.characterId,JSON.stringify(cmd.settings));
+      try {
+        if (cmd.characterId !== current.characterId) throw new StorageConflict("You switched characters before saving.");
+        store.saveDesktopProfile(cmd.characterId,cmd.expectedRevision,
+          {name:cmd.name,biography:cmd.biography,instructions:cmd.instructions},JSON.stringify(cmd.settings));
+      } catch (error) {
+        if (!(error instanceof StorageConflict)) throw error;
+        post({type:"desktop.profile.conflict",message:error.message}); return;
+      }
     }
     if (cmd.op === "memory.put") store.putMemory(current.characterId,cmd.id,cmd.text);
     if (cmd.op === "memory.delete") store.deleteMemory(current.characterId,cmd.id);

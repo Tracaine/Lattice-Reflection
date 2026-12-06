@@ -181,9 +181,11 @@ test("uses the chosen loopback route and a Windows-protected provider key",async
       await page.getByLabel("LM Studio port").fill(String(address.port));
       await page.getByRole("button",{name:"Save character settings"}).click();
       await expect(page.getByText("lmstudio · fixture-model",{exact:true})).toBeVisible();
+      await page.getByRole("button",{name:"Enable voice"}).click();
       await page.getByRole("textbox",{name:"Message",exact:true}).fill("First loopback turn");
       await page.getByRole("button",{name:"Send",exact:true}).click();
       await expect(page.getByText("Reply from the selected local route.",{exact:true})).toHaveCount(1);
+      await expect(page.getByText("Text only · no speech configured for this reply",{exact:true})).toBeVisible();
       expect(requests[0]).toMatchObject({url:"/v1/chat/completions",auth:"Bearer local-fixture-key",
         body:{model:"fixture-model",stream:true,messages:expect.arrayContaining([{role:"user",content:"First loopback turn"}])}});
     }finally{await app.close();}

@@ -91,3 +91,26 @@ it("prepares a real VRM, detects missing mouth targets, and rejects a non-render
   vocal.dispose();
   await expect(loadImported(standInVrm("Empty",{empty:true}))).rejects.toThrow("dimensions");
 });
+
+it("lowers both elbows out of T-pose, then dances from the relaxed pose", async () => {
+  const { Vector3 } = await import("three");
+  const { createImportedMotion } = await import("../../../packages/avatar/imported-motion");
+  const { loadImported } = await import("../../../packages/avatar/imported");
+  const { standInVrm } = await import("../../fixtures/avatar/stand-in");
+  const asset = await loadImported(standInVrm());
+  const { humanoid } = asset.vrm;
+  const elbowHeight = (side: "left" | "right") =>
+    humanoid.getRawBoneNode(side === "left" ? "leftLowerArm" : "rightLowerArm")!.getWorldPosition(new Vector3()).y;
+  try {
+    const tPose = [elbowHeight("left"), elbowHeight("right")];
+    const motion = createImportedMotion(asset.vrm);
+    motion(0, 1 / 60, null, false);
+    asset.apply("sil", 0, 0, 1 / 60);
+    const resting = [elbowHeight("left"), elbowHeight("right")];
+    for (let i = 0; i < 2; ++i) expect(resting[i]!).toBeLessThan(tPose[i]! - .1);
+    motion(0, .2, null, true);
+    asset.apply("sil", 0, 0, 1 / 60);
+    expect(elbowHeight("left")).toBeGreaterThan(resting[0]!);
+    expect(elbowHeight("right")).toBeGreaterThan(resting[1]!);
+  } finally { asset.dispose(); }
+});

@@ -1,10 +1,10 @@
 import type { VRM, VRMHumanBoneName } from "@pixiv/three-vrm";
-import type { Object3D } from "three";
+import { Vector3, type Object3D } from "three";
 import type { DesiredVisual } from "../contracts/avatar-speech";
 
 type Axis = { x?: number; y?: number; z?: number };
 
-/** Per-instance pose offsets. Leave the imported rest pose and absent bones alone. */
+/** Per-instance pose offsets. Do not modify the asset or assume that absent bones exist. */
 export function createImportedMotion(vrm: VRM) {
   const names: VRMHumanBoneName[] = [
     "head", "spine", "hips", "leftUpperArm", "rightUpperArm", "leftUpperLeg", "rightUpperLeg",
@@ -14,6 +14,20 @@ export function createImportedMotion(vrm: VRM) {
     const node = vrm.humanoid.getNormalizedBoneNode(name);
     if (node) bones.set(name, { node, rest: node.rotation.clone() });
   }
+  // Lower a T- or A-pose to about 65 degrees below horizontal, keeping a
+  // rig that already has relaxed arms as-is. Normalized VRM bones use aligned axes.
+  const armDrop = (upper: VRMHumanBoneName, lower: VRMHumanBoneName, sign: number) => {
+    const shoulder = vrm.humanoid.getNormalizedBoneNode(upper);
+    const elbow = vrm.humanoid.getNormalizedBoneNode(lower);
+    if (!shoulder || !elbow) return 0;
+    const direction = elbow.getWorldPosition(new Vector3()).sub(shoulder.getWorldPosition(new Vector3()));
+    const horizontal = Math.hypot(direction.x, direction.z);
+    if (!Number.isFinite(horizontal) || horizontal < 1e-4) return 0;
+    const bindAngle = Math.atan2(direction.y, horizontal);
+    return sign * Math.max(0, Math.min(1.35, bindAngle + 1.14));
+  };
+  const leftDrop = armDrop("leftUpperArm", "leftLowerArm", -1);
+  const rightDrop = armDrop("rightUpperArm", "rightLowerArm", 1);
   const position = vrm.scene.position.clone();
   const rotation = vrm.scene.rotation.clone();
   let danceWeight = 0;
@@ -44,8 +58,8 @@ export function createImportedMotion(vrm: VRM) {
       x: (desired?.base === "thinking" ? .08 : desired?.base === "listening" ? -.08 : 0) + idle * .02 * Math.sin(time / 830),
       z: -.06 * beat * w,
     });
-    pose("rightUpperArm", { z: (-.52 - .15 * beat) * w });
-    pose("leftUpperArm", { z: (.52 - .15 * beat) * w });
+    pose("rightUpperArm", { z: rightDrop + (-.52 - .15 * beat) * w });
+    pose("leftUpperArm", { z: leftDrop + (.52 - .15 * beat) * w });
     pose("leftUpperLeg", { x: .13 * beat * w });
     pose("rightUpperLeg", { x: -.13 * beat * w });
   };

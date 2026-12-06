@@ -192,6 +192,9 @@ export function Chat() {
                 if(request.current?.id===id)void player.play(pcm,lane,"Speaking · offline fixture",true);
               })
               .catch(()=>{if(request.current?.id===id)setVoiceStatus("The bundled speech fixture could not load.");});
+          } else {
+            request.current = null;
+            setVoiceStatus("Text only · no speech configured for this reply");
           }
         }
       }

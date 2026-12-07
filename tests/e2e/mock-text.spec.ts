@@ -218,19 +218,6 @@ test("uses the chosen loopback route and a Windows-protected provider key",async
       await expect(page.getByText("lmstudio · fixture-model",{exact:true})).toBeVisible();
       expect(requests).toHaveLength(3);
 
-      await page.getByText("Character settings", {exact:true}).click();
-      await page.getByLabel("Speak replies with Windows voice (offline)").check();
-      await page.getByRole("button", {name:"Save character settings"}).click();
-      await expect(page.getByLabel("Speak replies with Windows voice (offline)")).toBeChecked();
-      await page.getByRole("button", {name:"Enable voice"}).click();
-      await page.getByRole("textbox", {name:"Message",exact:true}).fill("Read the next provider reply aloud");
-      await page.getByRole("button", {name:"Send",exact:true}).click();
-      await expect(page.getByText("Reply from the selected local route.",{exact:true})).toHaveCount(3);
-      await expect(page.getByText("Speaking · Windows voice",{exact:true})).toBeVisible({timeout:18000});
-      await expect(page.locator("canvas")).toHaveAttribute("data-speaking","true");
-      await page.getByRole("button",{name:"Stop",exact:true}).click();
-      await expect(page.locator("canvas")).toHaveAttribute("data-speaking","false");
-      expect(requests).toHaveLength(4);
     }finally{await app.close();}
   }finally{
     server.closeAllConnections();

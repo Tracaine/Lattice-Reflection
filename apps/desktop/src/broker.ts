@@ -8,6 +8,7 @@ import type { Welcome } from "../../../packages/contracts/companion";
 import { CompanionStore, StorageConflict } from "../../../packages/storage";
 import { directBackend, mockRoute } from "../../../packages/inference/adapters/compatible";
 import { builtinMock } from "../../../packages/session-backends/builtin";
+import { speakWindows } from "../../../packages/speech/adapters/windows";
 import { openAISpeech } from "../../../packages/speech/adapters/openai";
 import type { ProviderSlot } from "../../../packages/contracts/credentials";
 import { MockSession } from "../../../packages/core/session";
@@ -35,7 +36,7 @@ previewLog(logPath, "broker.started");
 const resolved = resolvePreviewRoute(config, mockRoute, 1, profile.id, channel.id);
 const routeSchema = z.strictObject({
   kind:z.enum(["mock","openai","openrouter","lmstudio"]), model:z.string().trim().max(200),
-  port:z.number().int().min(1).max(65535), buffered:z.boolean(), speech:z.boolean(), voice:z.string().regex(/^[a-z0-9_-]{1,40}$/i),
+  port:z.number().int().min(1).max(65535), buffered:z.boolean(), speech:z.boolean(), localVoice:z.boolean().optional(), voice:z.string().regex(/^[a-z0-9_-]{1,40}$/i),
 });
 const defaultSettings = {...mockRoute, speech:false, voice:"alloy"};
 const routeFor = (id: string) => {
@@ -152,14 +153,22 @@ process.parentPort.on("message", event => {
     if (cmd.op === "speech.cancel") { if(media?.id===cmd.requestId) mediaCancel(); return; }
     if (cmd.op === "speech" || cmd.op === "transcribe") {
       const settings = routeFor(current.characterId);
-      if (!settings.speech) {
-        post({type:"desktop.media.error",requestId:cmd.requestId,message:"Enable independent speech for this character first."}); return;
+      const useWindows = cmd.op === "speech" && "localVoice" in settings && settings.localVoice === true;
+      if (!settings.speech && !useWindows) {
+        post({type:"desktop.media.error",requestId:cmd.requestId,message:"Enable speech for this character first."}); return;
       }
       mediaCancel();
       const controller = new AbortController();
       media = {id:cmd.requestId,controller};
       const signal=controller.signal;
       try {
+        if (cmd.op === "speech" && useWindows) {
+          const message = store.history(current.characterId, current.conversationId, 5).find(m => m.id === cmd.messageId);
+          if (message?.role !== "assistant" || message.status !== "complete" || !message.text) throw Error("Speech requires a completed reply.");
+          const pcm = await speakWindows(message.text, signal);
+          if (!signal.aborted) post({type:"desktop.pcm",requestId:cmd.requestId,pcm});
+          return;
+        }
         const key=await providerKey("speech");
         if(signal.aborted)return;
         if(!key)throw Error("Add a key for OpenAI speech under Provider keys.");
@@ -185,8 +194,11 @@ process.parentPort.on("message", event => {
           if(!signal.aborted)post({type:"desktop.transcript",requestId:cmd.requestId,text:result.text});
         }
       } catch (error) {
-        if(!signal.aborted)post({type:"desktop.media.error",requestId:cmd.requestId,
-          message:error instanceof Error&&error.name==="Error"?error.message:"Speech request failed."});
+        if(!signal.aborted) {
+          previewLog(logPath, "speech.failed", useWindows ? "windows_voice" : "openai_speech");
+          post({type:"desktop.media.error",requestId:cmd.requestId,
+            message:error instanceof Error&&error.name==="Error"?error.message:"Speech request failed."});
+        }
       } finally { if (media?.id===cmd.requestId) media=null; }
       return;
     }

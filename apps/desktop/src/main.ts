@@ -55,7 +55,7 @@ else void app.whenReady().then(() => {
         return {};
       }
       if (op === "choose") {
-        const picked = await dialog.showOpenDialog(window,{title:"Import a local VRM 1.0 avatar",properties:["openFile"],filters:[{name:"VRM model",extensions:["vrm"]}]});
+        const picked = await dialog.showOpenDialog(window,{title:"Import a local VRM avatar",properties:["openFile"],filters:[{name:"VRM model",extensions:["vrm"]}]});
         if(picked.canceled || !picked.filePaths[0])return {cancelled:true};
         const bytes = readCandidate(picked.filePaths[0]);
         return {bytes, token:avatars.stage(id, bytes)};

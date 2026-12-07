@@ -7,8 +7,18 @@ export function inspectVrm(bytes: ArrayBuffer) {
   const length = b.getUint32(12,true);
   if (length < 4 || length > 2_000_000 || length+28 > bytes.byteLength) throw new Error("Invalid model metadata.");
   const doc = JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes.slice(20,20+length)));
-  const vrm = doc.extensions?.VRMC_vrm;
-  if (vrm?.specVersion!=="1.0" || !vrm.humanoid?.humanBones?.head) throw new Error("Use a VRM 1.0 humanoid, not VRM 0.x.");
+  const modern = doc.extensions?.VRMC_vrm;
+  const legacy = doc.extensions?.VRM;
+  const legacyBones = legacy?.humanoid?.humanBones;
+  const legacyVersion = legacy?.specVersion;
+  const isV0 = !modern && legacy?.meta && typeof legacy.meta === "object" && !Array.isArray(legacy.meta) &&
+    (legacyVersion === undefined || (typeof legacyVersion === "string" && /^0\.\d+$/.test(legacyVersion))) &&
+    Array.isArray(legacyBones) && legacyBones.some(bone => bone?.bone === "head" &&
+      Number.isSafeInteger(bone.node) && bone.node >= 0 && Array.isArray(doc.nodes) && bone.node < doc.nodes.length);
+  const isV1 = !legacy && modern?.specVersion === "1.0" && modern.humanoid?.humanBones?.head;
+  if (!isV0 && !isV1) throw new Error("Choose a VRM 0.x or VRM 1.0 humanoid with a head.");
+  const name = isV0 ? legacy.meta.title : modern.meta?.name;
+  const authors = isV0 ? [legacy.meta.author] : modern.meta?.authors;
   const bin = 20+length;
   const size = b.getUint32(bin,true);
   if (b.getUint32(bin+4,true)!==0x004e4942 || bin+8+size!==bytes.byteLength) throw new Error("Invalid embedded model data.");
@@ -85,6 +95,6 @@ export function inspectVrm(bytes: ArrayBuffer) {
     decodedBytes += width*height*4;
     if (decodedBytes > 256*1024*1024) throw new Error("The model exceeds the decoded texture budget.");
   }
-  return {name: typeof vrm.meta?.name==="string"?vrm.meta.name.slice(0,100):"Imported VRM",
-    authors: Array.isArray(vrm.meta?.authors)?vrm.meta.authors.filter((x:unknown)=>typeof x==="string").slice(0,10).map((x:string)=>x.slice(0,100)):[]};
+  return {name: typeof name==="string"?name.slice(0,100):"Imported VRM",
+    authors: Array.isArray(authors)?authors.filter((x:unknown)=>typeof x==="string").slice(0,10).map((x:string)=>x.slice(0,100)):[]};
 }

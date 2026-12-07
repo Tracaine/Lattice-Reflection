@@ -1,5 +1,5 @@
 // An original untextured triangle and minimal humanoid. Test geometry only.
-export function standInVrm(name="Fixture rig",options:{empty?:boolean;mouth?:boolean;textured?:boolean}={}) {
+export function standInVrm(name="Fixture rig",options:{empty?:boolean;mouth?:boolean;textured?:boolean;legacy?:boolean}={}) {
   const bones = [
     ["hips", [0,.85,0], [1,7,10]], ["spine", [0,.2,0], [2,13,16]],
     ["head", [0,.55,0], []], ["unused1",[0,0,0],[]], ["unused2",[0,0,0],[]],
@@ -28,12 +28,25 @@ export function standInVrm(name="Fixture rig",options:{empty?:boolean;mouth?:boo
       ...(options.mouth?[{bufferView:1,componentType:5126,count:3,type:"VEC3",min:[0,0,0],max:[0,.05,0]}]:[]),
       ...(options.textured?[{bufferView:options.mouth?2:1,componentType:5126,count:3,type:"VEC2"}]:[])],
     ...(options.textured ? { images: [{mimeType:"image/png",bufferView:options.mouth?3:2}],
-      textures: [{source:0}], materials: [{extensions:{VRMC_materials_mtoon:{specVersion:"1.0",shadeMultiplyTexture:{index:0}}}}] } : {}),
+      textures: [{source:0}], materials: [options.legacy ? {pbrMetallicRoughness:{baseColorTexture:{index:0}}} : {extensions:{VRMC_materials_mtoon:{specVersion:"1.0",shadeMultiplyTexture:{index:0}}}}] } : {}),
     meshes:options.empty?[]:[{primitives:[{attributes:{POSITION:0,...(options.textured?{TEXCOORD_0:options.mouth?2:1}:{})},...(options.textured?{material:0}:{}),...(options.mouth?{targets:[{POSITION:1}]}:{})}]}],
+    ...(options.legacy ? {
+      extensionsUsed: ["VRM"],
+      extensions: { VRM: {
+        specVersion: "0.0",
+        meta: { title: name, author: "Reflection fixtures" },
+        humanoid: { humanBones: Object.entries(humanBones).map(([bone, {node}]) => ({bone, node})) },
+        ...(options.mouth ? { blendShapeMaster: { blendShapeGroups: [
+          { name: "A", presetName: "a", binds: [{mesh:0,index:0,weight:100}] },
+          { name: "Blink", presetName: "blink", binds: [{mesh:0,index:0,weight:100}] },
+        ] } } : {}),
+      } },
+    } : {
     extensionsUsed:["VRMC_vrm",...(options.textured?["VRMC_materials_mtoon"]:[])],extensions:{VRMC_vrm:{specVersion:"1.0",
       meta:{name,authors:["Reflection fixtures"],licenseUrl:"https://vrm.dev/licenses/1.0/"},
       humanoid:{humanBones},
       ...(options.mouth?{expressions:{preset:{aa:{morphTargetBinds:[{node:19,index:0,weight:1}]}}}}:{})}},
+    }),
   };
   let json=JSON.stringify(doc);
   json=json.padEnd(Math.ceil(json.length/4)*4," ");

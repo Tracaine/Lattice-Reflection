@@ -16,6 +16,8 @@ export async function loadImported(bytes: ArrayBuffer) {
   });
   const vrm = gltf.userData.vrm as VRM | undefined;
   if (!vrm?.humanoid?.getNormalizedBoneNode("head")) { VRMUtils.deepDispose(gltf.scene); throw new Error("The imported model has no usable humanoid head."); }
+  // Legacy avatars face the opposite direction from the current standard.
+  VRMUtils.rotateVRM0(vrm);
   const bounds = new Box3().setFromObject(vrm.scene);
   const size = bounds.getSize(new Vector3());
   if (!Number.isFinite(size.y) || size.y<0.01) { VRMUtils.deepDispose(vrm.scene); throw new Error("Invalid avatar dimensions."); }

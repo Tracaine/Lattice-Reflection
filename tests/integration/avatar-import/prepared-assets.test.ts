@@ -114,3 +114,23 @@ it("lowers both elbows out of T-pose, then dances from the relaxed pose", async 
     expect(elbowHeight("right")).toBeGreaterThan(resting[1]!);
   } finally { asset.dispose(); }
 });
+
+it("loads a VRM 0.x rig with normalized facing, mouth and blink", async () => {
+  const { loadImported } = await import("../../../packages/avatar/imported");
+  const { standInVrm } = await import("../../fixtures/avatar/stand-in");
+  const asset = await loadImported(standInVrm("Legacy fixture", {legacy:true,mouth:true}));
+  try {
+    expect(asset.info).toEqual({name:"Legacy fixture",authors:["Reflection fixtures"]});
+    expect(asset.vrm.scene.rotation.y).toBeCloseTo(Math.PI);
+    expect(asset.available).toEqual(["sil","aa"]);
+    expect(asset.blinkAvailable).toBe(true);
+    asset.apply("aa",.5,.4,0);
+    expect(asset.vrm.expressionManager?.getValue("aa")).toBe(.5);
+    expect(asset.vrm.expressionManager?.getValue("blink")).toBe(.4);
+  } finally { asset.dispose(); }
+});
+
+it("keeps external references blocked for legacy avatars too", () => {
+  const legacy = { VRM: {specVersion:"0.0",meta:{title:"Legacy fixture"},humanoid:{humanBones:[{bone:"head",node:0}]}} };
+  expect(()=>inspectVrm(model("Legacy", {extensions:legacy,nodes:[{}],images:[{uri:"https://example.invalid/a.png"}]}))).toThrow("references");
+});

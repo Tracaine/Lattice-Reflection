@@ -217,6 +217,20 @@ test("uses the chosen loopback route and a Windows-protected provider key",async
       await expect(page.locator('li[data-status="interrupted"]').filter({hasText:"Keep this partial reply."})).toBeVisible();
       await expect(page.getByText("lmstudio · fixture-model",{exact:true})).toBeVisible();
       expect(requests).toHaveLength(3);
+
+      await page.getByText("Character settings", {exact:true}).click();
+      await page.getByLabel("Speak replies with Windows voice (offline)").check();
+      await page.getByRole("button", {name:"Save character settings"}).click();
+      await expect(page.getByLabel("Speak replies with Windows voice (offline)")).toBeChecked();
+      await page.getByRole("button", {name:"Enable voice"}).click();
+      await page.getByRole("textbox", {name:"Message",exact:true}).fill("Read the next provider reply aloud");
+      await page.getByRole("button", {name:"Send",exact:true}).click();
+      await expect(page.getByText("Reply from the selected local route.",{exact:true})).toHaveCount(3);
+      await expect(page.getByText("Speaking · Windows voice",{exact:true})).toBeVisible({timeout:18000});
+      await expect(page.locator("canvas")).toHaveAttribute("data-speaking","true");
+      await page.getByRole("button",{name:"Stop",exact:true}).click();
+      await expect(page.locator("canvas")).toHaveAttribute("data-speaking","false");
+      expect(requests).toHaveLength(4);
     }finally{await app.close();}
   }finally{
     server.closeAllConnections();
@@ -261,6 +275,8 @@ test("keeps the current avatar when a candidate fails and persists valid indepen
   const dir=await mkdtemp(join(tmpdir(),"open-companion-avatar-"));
   const good=join(dir,"good.vrm");
   const bad=join(dir,"no-geometry.vrm");
+  const legacy=join(dir,"legacy.vrm");
+  await writeFile(legacy,new Uint8Array(standInVrm("Legacy avatar",{legacy:true,mouth:true,textured:true})));
   await writeFile(good,new Uint8Array(standInVrm("Fixture avatar",{mouth:true,textured:true})));
   await writeFile(bad,new Uint8Array(standInVrm("Broken candidate",{empty:true})));
   const launch=()=>electron.launch({
@@ -297,6 +313,11 @@ test("keeps the current avatar when a candidate fails and persists valid indepen
       const character=page.getByRole("combobox",{name:"Character",exact:true});
       await character.selectOption({label:"Rowan"});
       await expect(page.getByText("Pip · built-in demonstration avatar")).toBeVisible();
+      await selectFile(legacy);
+      await importButton.click();
+      await expect(page.getByText("Legacy avatar · Reflection fixtures · 1 mouth target",{exact:true})).toBeVisible();
+      await page.getByText("3D diagnostics",{exact:true}).click();
+      await expect(page.getByLabel("Mouth").locator("option")).toHaveText(["sil","aa"]);
       await character.selectOption({label:"Aster"});
       await expect(selectedAvatar).toBeVisible();
     } finally { await app.close(); }

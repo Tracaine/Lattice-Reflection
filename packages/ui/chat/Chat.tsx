@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
 import type { CommandBodies, CompanionCommand, CompanionEvent, Hello, Snapshot, Welcome, RendererReport } from "../../contracts/companion";
 import type { MessageView } from "../../contracts/common";
 import type { CharacterProfile } from "../../contracts/management";
@@ -53,7 +53,15 @@ function DialogueFields({settings}:{settings:Settings}) {
   </>;
 }
 
-export function Chat({surface="combined"}:{surface?:"combined"|"avatar"|"chat"} = {}) {
+// The renderer skins receive props, not a second session, provider, or storage layer.
+export type ChatSkin = {
+  Layout:ComponentType<{header:ReactNode;transcript:ReactNode;composer:ReactNode;settings:ReactNode;
+    settingsOpen:boolean;onToggleSettings:()=>void;problem:string}>;
+  Transcript:ComponentType<{messages:readonly MessageView[];character:string;conversationId:string|null}>;
+  Composer:ComponentType<{value:string;onChange:(value:string)=>void;onSend:()=>void;disabled:boolean;
+    sendDisabled:boolean;inputRef:RefObject<HTMLTextAreaElement|null>;children?:ReactNode}>;
+};
+export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"chat";skin?:ChatSkin} = {}) {
   const presentation = surface !== "chat";
   const desktopAvatar = surface === "avatar";
   const [settingsOpen,setSettingsOpen]=useState(()=>location.search==="?settings=1");
@@ -423,10 +431,7 @@ export function Chat({surface="combined"}:{surface?:"combined"|"avatar"|"chat"} 
     <button className="avatar-menu-button" aria-label="Avatar menu" title="Avatar menu" onClick={()=>window.companionHost.openAvatarMenu()}>⋯</button>
     {problem&&<p role="alert">{problem}</p>}
   </div>;
-  return <div className={presentation?"desktop-layout":"desktop-layout desktop-chat"}>
-    {presentation&&avatarView}
-    <main>
-      <header><h1>Open Companion</h1>
+  const header = <header><h1>Open Companion</h1>
         <p>{state?.settings.kind==="mock"?"Offline mock conversation":
           state?.settings.kind==="openrouter"&&state.settings.model===OPENROUTER_FREE_MODEL?
             "OpenRouter Free · "+OPENROUTER_FREE_MODEL:`${state?.settings.kind??"Connecting"} · ${state?.settings.model??""}`}</p>
@@ -434,18 +439,8 @@ export function Chat({surface="combined"}:{surface?:"combined"|"avatar"|"chat"} 
           {state.profiles.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></div>}
         {!presentation&&<div className="row"><button onClick={toggleAudio}>{audioOn?"Mute voice":"Enable voice"}</button>
           <button onClick={stop}>Stop</button></div>}
-      </header>
-      <ol ref={transcript} aria-label="Transcript" aria-live="polite">
-        {messages.map(m=><li key={m.id} data-status={m.status} data-role={m.role}><strong>{m.role==="user"?"You":selected?.name??"Companion"}</strong>
-          <p>{m.text||(m.status==="streaming"?"…":"")}</p>{m.status==="interrupted"&&<small>Interrupted</small>}{m.status==="failed"&&<small>Failed</small>}</li>)}
-      </ol>
-      {problem&&<p role="alert">{problem}</p>}
-      <form onSubmit={e=>{e.preventDefault();send();}}>
-        <label htmlFor="input">Message</label>
-        <textarea ref={draftRef} id="input" value={draft} placeholder="Say something…" onChange={e=>setDraft(e.target.value)} maxLength={16000}
-          onKeyDown={e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();send();}}} disabled={pending}/>
-        <div className="row"><button disabled={!ready||pending||recording||!draft.trim()}>Send</button>
-        {state?.settings.speech&&<>
+      </header>;
+  const mic = state?.settings.speech&&<>
           <button type="button" disabled={pending}
             onPointerDown={e=>{if(e.button!==0||capture.current)return;e.currentTarget.setPointerCapture(e.pointerId);void record();}}
             onPointerUp={()=>capture.current?.stop(true)}
@@ -454,9 +449,8 @@ export function Chat({surface="combined"}:{surface?:"combined"|"avatar"|"chat"} 
             onKeyUp={e=>{if(e.code==="Space"){e.preventDefault();capture.current?.stop(true);}}}>Hold to talk</button>
           <button type="button" disabled={pending} onClick={()=>capture.current?capture.current.stop(true):void record()}>{recording?"Stop recording":"Start recording"}</button>
           <button type="button" disabled={pending} onClick={cancelCapture}>Cancel microphone</button>
-        </>}</div>
-      </form>
-      {selected&&state&&<>
+        </>;
+  const settings = selected&&state&&<>
         <details ref={settingsPanel} open={settingsOpen} onToggle={e=>setSettingsOpen(e.currentTarget.open)}><summary>Character settings</summary>
           {!presentation&&<div className="row">
             <button disabled={pending||recording} onClick={()=>window.companionHost.hostAction("avatar.choose")}>Import VRM</button>
@@ -507,7 +501,33 @@ export function Chat({surface="combined"}:{surface?:"combined"|"avatar"|"chat"} 
           <button onClick={()=>void window.companionHost.restore?.().then(r=>setSaveNote(r.error??r.message??""))}>Restore database backup</button>
           <output>{saveNote}</output>
         </details>}
-      </>}
+      </>;
+  const sendDisabled = !ready||pending||recording||!draft.trim();
+  if(skin&&surface==="chat"){
+    const {Layout,Transcript,Composer}=skin;
+    return <Layout header={header} transcript={<Transcript messages={messages}
+      character={selected?.name??"Companion"} conversationId={wire.current?.snapshot.conversationId??null}/>}
+      composer={<Composer value={draft} onChange={setDraft} onSend={send} disabled={pending}
+        sendDisabled={sendDisabled} inputRef={draftRef}>{mic&&<div className="row">{mic}</div>}</Composer>}
+      settings={settings} settingsOpen={settingsOpen} onToggleSettings={()=>setSettingsOpen(open=>!open)} problem={problem}/>;
+  }
+  return <div className={presentation?"desktop-layout":"desktop-layout desktop-chat"}>
+    {presentation&&avatarView}
+    <main>
+      {header}
+      <ol ref={transcript} aria-label="Transcript" aria-live="polite">
+        {messages.map(m=><li key={m.id} data-status={m.status} data-role={m.role}><strong>{m.role==="user"?"You":selected?.name??"Companion"}</strong>
+          <p>{m.text||(m.status==="streaming"?"…":"")}</p>{m.status==="interrupted"&&<small>Interrupted</small>}{m.status==="failed"&&<small>Failed</small>}</li>)}
+      </ol>
+      {problem&&<p role="alert">{problem}</p>}
+      <form onSubmit={e=>{e.preventDefault();send();}}>
+        <label htmlFor="input">Message</label>
+        <textarea ref={draftRef} id="input" value={draft} placeholder="Say something…" onChange={e=>setDraft(e.target.value)} maxLength={16000}
+          onKeyDown={e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();send();}}} disabled={pending}/>
+        <div className="row"><button disabled={sendDisabled}>Send</button>
+        {mic}</div>
+      </form>
+      {settings}
     </main>
   </div>;
 }

@@ -1,0 +1,19 @@
+/* ============================================================
+   MessageList — Scrollable conversation container
+   ============================================================ */
+
+.messageList {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scroll-behavior: smooth;
+  padding: var(--space-xl) var(--space-md) var(--space-lg);
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: var(--conversation-max-width);
+  margin: 0 auto;
+}
+
+.empty{color:var(--text-secondary);text-align:center;margin:auto;padding:var(--space-lg)}
+@media(prefers-reduced-motion:reduce){.messageList{scroll-behavior:auto}}

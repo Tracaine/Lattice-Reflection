@@ -26,7 +26,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else void app.whenReady().then(() => {
   protocol.handle("companion", request => {
     const path = new URL(request.url).pathname;
-    if (!["/index.html", "/renderer.js", "/avatar.html", "/avatar.js", "/chat.html", "/chat.js", "/style.css", "/playback-worklet.js", "/mock.pcm"].includes(path)) return new Response(null, { status: 404 });
+    if (!["/index.html", "/renderer.js", "/avatar.html", "/avatar.js", "/chat.html", "/chat.js", "/chat.css", "/style.css", "/playback-worklet.js", "/mock.pcm"].includes(path)) return new Response(null, { status: 404 });
     return net.fetch(pathToFileURL(join(__dirname, path.slice(1))).href);
   });
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));

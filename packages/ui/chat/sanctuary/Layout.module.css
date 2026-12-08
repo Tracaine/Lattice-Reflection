@@ -1,0 +1,141 @@
+/* ============================================================
+   SanctuaryLayout — Root Grid
+   Full viewport, no scroll on body. Header / Stage / Compose.
+   ============================================================ */
+
+.sanctuary {
+  display: grid;
+  grid-template-rows: var(--header-height) 1fr auto;
+  grid-template-areas:
+    "header"
+    "stage"
+    "compose";
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  position: relative;
+  background: var(--bg-deep);
+}
+
+/* When wallpaper is active, suppress the default bg color */
+.hasWallpaper {
+  background: transparent;
+}
+
+/* Warm ambient glow — candlelight from top center */
+.sanctuary::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 120%;
+  height: 60%;
+  background: radial-gradient(
+    ellipse at 50% 0%,
+    rgba(201, 169, 110, 0.035) 0%,
+    rgba(180, 140, 80, 0.015) 30%,
+    transparent 65%
+  );
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Subtle warm vignette from bottom */
+.sanctuary::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 40%;
+  background: radial-gradient(
+    ellipse at 50% 100%,
+    rgba(160, 120, 60, 0.025) 0%,
+    transparent 60%
+  );
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* ---- Named grid areas ---- */
+
+.header {
+  grid-area: header;
+  z-index: 10;
+  position: relative;
+}
+
+.stage {
+  grid-area: stage;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  justify-content: center;
+  z-index: 1;
+  /* Warm side-glow from conversation edges */
+  background:
+    radial-gradient(ellipse at 20% 50%, rgba(201, 169, 110, 0.015) 0%, transparent 50%),
+    radial-gradient(ellipse at 80% 50%, rgba(201, 169, 110, 0.015) 0%, transparent 50%);
+}
+
+.stageInner {
+  width: 100%;
+  max-width: calc(var(--conversation-max-width) + (var(--space-md) * 2));
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: var(--space-md) var(--space-md) var(--space-sm);
+}
+
+.chatSurface {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--radius-lg) var(--radius-lg) var(--radius-md) var(--radius-md);
+  border: 1px solid var(--chat-surface-border);
+  box-shadow: var(--chat-surface-shadow);
+  text-shadow: var(--chat-text-shadow);
+  transition: background-color var(--duration-normal) var(--ease-smooth);
+}
+
+.compose {
+  grid-area: compose;
+  z-index: 10;
+  display: flex;
+  justify-content: center;
+  padding: 0 var(--space-md) var(--space-md);
+}
+
+.composeSurface {
+  width: 100%;
+  max-width: calc(var(--conversation-max-width) + (var(--space-md) * 2));
+  border-radius: var(--radius-md) var(--radius-md) var(--radius-lg) var(--radius-lg);
+  border: 1px solid var(--chat-surface-border);
+  border-top: none;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
+  text-shadow: var(--chat-text-shadow);
+  transition: background-color var(--duration-normal) var(--ease-smooth);
+}
+
+/* Reflection's native chat window adaptation. No wallpaper or external fonts. */
+.sanctuary {padding:0;min-height:0;border:0;border-radius:0;color:var(--text-primary);font-family:var(--font-body)}
+.header {display:flex;justify-content:space-between;align-items:center;padding:0 var(--space-md);gap:12px;background:var(--bg-panel);border-bottom:1px solid var(--border-subtle);font-family:system-ui,sans-serif}
+.header header {display:flex;align-items:center;gap:12px;min-width:0}
+.header h1 {font:600 1.1rem var(--font-display);color:var(--angel-gold);white-space:nowrap}
+.header header p {font-size:.73rem;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.header header label {font-size:.75rem}
+.header header select {max-width:120px;font-size:.8rem}
+.header header .row {margin:0}
+.sanctuary button,.sanctuary input,.sanctuary select,.settings textarea {background:var(--bg-input);border-color:var(--border-focus);color:var(--text-primary)}
+.sanctuary button:hover:not(:disabled) {background:var(--bg-raised);border-color:var(--angel-gold-dim)}
+.chatSurface,.composeSurface {background:var(--chat-surface-bg)}
+.settings {position:absolute;z-index:7;inset:0 0 0 auto;width:min(420px,100%);padding:12px;overflow:auto;background:var(--bg-panel);border-left:1px solid var(--border-focus);box-shadow:-12px 0 32px #0008;font-family:system-ui,sans-serif}
+.settingsTop {display:flex;justify-content:flex-end}
+.settings details,.settings article {background:var(--bg-surface);border-color:var(--border-subtle);color:var(--text-primary)}
+.settings summary {color:var(--angel-gold)}
+.problem {margin:8px 12px}
+@media(max-width:635px){.header h1{display:none}.header header {gap:5px}.header button{padding:4px 6px;font-size:.76rem}}

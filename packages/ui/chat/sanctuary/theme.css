@@ -1,0 +1,92 @@
+/* ============================================================
+   The Sanctuary — Design Tokens
+   Cathedral Hearth: dark-and-warm, candlelit library
+   ============================================================ */
+
+body.host-chat {
+  /* Surfaces */
+  --bg-deep: #08080a;
+  --bg-surface: #0f0f12;
+  --bg-raised: #16161b;
+  --bg-input: #1a1a20;
+  --bg-panel: #111114;
+  --bg-overlay: rgba(8, 8, 10, 0.7);
+  --chat-surface-opacity: 0.52;
+  --chat-surface-blur: 6px;
+  --chat-surface-bg: rgba(0, 0, 0, var(--chat-surface-opacity));
+  --chat-surface-border: rgba(255, 255, 255, 0.08);
+  --chat-surface-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+  --chat-text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+
+  /* Borders */
+  --border-subtle: #222228;
+  --border-focus: #3d3529;
+  --border-angel: rgba(201, 169, 110, 0.15);
+
+  /* Text */
+  --text-primary: #d4cec4;
+  --text-secondary: #8a8580;
+  --text-muted: #5a5550;
+  --text-angel: #c9a96e;
+  --text-action: #a89880;
+  --text-action-light: #7a7060;
+
+  /* Angel palette */
+  --angel-gold: #c9a96e;
+  --angel-gold-dim: #8b7a50;
+  --angel-glow: rgba(201, 169, 110, 0.06);
+  --angel-ember: rgba(201, 169, 110, 0.12);
+  --candle-glow: radial-gradient(ellipse at 50% 0%, rgba(201, 169, 110, 0.04) 0%, transparent 70%);
+
+  /* User palette */
+  --user-blue: #8fa4b8;
+  --user-bg: rgba(143, 164, 184, 0.06);
+
+  /* Accents */
+  --accent-warm: #b8906a;
+  --accent-lavender: #9a8cba;
+  --accent-danger: #c47070;
+  --accent-success: #6a9a7a;
+
+  /* Typography */
+  --font-display: 'Cormorant Garamond', Georgia, serif;
+  --font-body: 'IM Fell English', Georgia, serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+
+  /* Spacing */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 40px;
+  --space-2xl: 64px;
+
+  /* Radii */
+  --radius-sm: 6px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+
+  /* Motion */
+  --ease-smooth: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --duration-fast: 150ms;
+  --duration-normal: 250ms;
+  --duration-slow: 500ms;
+
+  /* Layout */
+  --conversation-max-width: 760px;
+  --side-panel-width: 360px;
+  --header-height: 60px;
+  --compose-max-height: 160px;
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  body.host-chat {
+    --duration-fast: 0ms;
+    --duration-normal: 0ms;
+    --duration-slow: 0ms;
+  }
+}
+
+html:has(body.host-chat),body.host-chat,body.host-chat #root{height:100%;margin:0;overflow:hidden}

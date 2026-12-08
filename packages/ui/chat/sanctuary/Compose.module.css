@@ -1,0 +1,97 @@
+/* ============================================================
+   ComposeArea — Pinned input area at bottom of conversation
+   ============================================================ */
+
+.composeWrapper {
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(201, 169, 110, 0.02) 0%, transparent 60%),
+    var(--bg-surface);
+  border-top: 1px solid var(--border-subtle);
+  padding: var(--space-sm) var(--space-md) var(--space-md);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  width: 100%;
+  max-width: var(--conversation-max-width);
+  margin: 0 auto;
+  position: relative;
+}
+
+/* ---- Compose row: attach + textarea + send ---- */
+
+.composeRow {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-sm);
+}
+
+/* ---- Textarea ---- */
+
+.textarea {
+  flex: 1;
+  min-height: 42px;
+  max-height: var(--compose-max-height);
+  padding: 10px var(--space-md);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font-family: var(--font-body);
+  font-size: 0.95rem;
+  line-height: 1.45;
+  resize: none;
+  overflow-y: auto;
+  outline: none;
+  transition: border-color var(--duration-fast) var(--ease-smooth);
+  text-shadow: var(--chat-text-shadow);
+}
+
+.textarea::placeholder {
+  color: var(--text-muted);
+}
+
+.textarea:focus {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 1px rgba(201, 169, 110, 0.08), inset 0 1px 4px rgba(0, 0, 0, 0.15);
+}
+
+/* ---- Send button ---- */
+
+.sendBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  margin-bottom: 2px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--angel-gold);
+  font-size: 1.15rem;
+  cursor: pointer;
+  transition:
+    opacity var(--duration-fast) var(--ease-smooth),
+    background var(--duration-fast) var(--ease-smooth),
+    border-color var(--duration-fast) var(--ease-smooth);
+}
+
+.sendBtn:hover:not(:disabled) {
+  background: rgba(201, 169, 110, 0.1);
+  border-color: rgba(201, 169, 110, 0.2);
+  box-shadow: 0 0 12px rgba(201, 169, 110, 0.15);
+}
+
+.sendBtn:active:not(:disabled) {
+  opacity: 0.7;
+}
+
+.sendBtn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.composeWrapper > *{margin-bottom:0}
+.composeWrapper .textarea{field-sizing:content;min-width:0}
+.composeWrapper .sendBtn{flex:none;color:var(--angel-gold)}

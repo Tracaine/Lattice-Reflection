@@ -345,12 +345,25 @@ test("speaks a completed reply with the Windows voice and no provider key", asyn
 });
 
 test("desktop avatar can move and reopen chat without restarting or replaying the turn",async()=>{
-  test.setTimeout(45000);
+  test.setTimeout(60000);
+  const {createServer}=await import("node:http");
+  let streamed=0;
+  const server=createServer((request,response)=>{
+    request.resume();
+    request.on("end",()=>{
+      streamed++;
+      response.writeHead(200,{"Content-Type":"text/event-stream"});
+      response.write('data: {"choices":[{"delta":{"content":"Partial reply stays visible."}}]}\n\n');
+    });
+  });
+  await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+  const endpoint=server.address();
+  if(!endpoint||typeof endpoint==="string")throw Error("Loopback fixture did not bind.");
   const dir=await mkdtemp(join(tmpdir(),"reflection-two-windows-"));
   const launch=()=>electron.launch({
     executablePath:process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
     args:args.filter(arg=>arg!=="--combined-preview"),timeout:10000,
-    env:{...Object.fromEntries(Object.entries(process.env).filter((e):e is [string,string]=>e[1]!==undefined)),OPEN_COMPANION_TEST_DATA:dir},
+    env:{...Object.fromEntries(Object.entries(process.env).filter((e):e is [string,string]=>e[1]!==undefined)),OPEN_COMPANION_TEST_DATA:dir,LM_STUDIO_API_KEY:"",OPEN_COMPANION_NETWORK_AUDIT:join(dir,"network.log")},
   });
   let app=await launch();
   try {
@@ -395,10 +408,13 @@ test("desktop avatar can move and reopen chat without restarting or replaying th
     let chat=await opened;
     await expect(chat).toHaveURL(/\/chat\.html$/);
     await expect(chat.locator("canvas")).toHaveCount(0);
+    const sanctuary=chat.locator('[data-chat-surface="sanctuary"]');
+    await expect(sanctuary).toBeVisible();
+    await expect(sanctuary).toHaveCSS("display","grid");
     await chat.getByRole("button",{name:"Enable voice"}).click();
     await expect(chat.getByRole("button",{name:"Mute voice"})).toBeVisible();
     await chat.getByRole("textbox",{name:"Message",exact:true}).fill("One shared desktop turn");
-    await chat.getByRole("button",{name:"Send",exact:true}).click();
+    await chat.getByRole("textbox",{name:"Message",exact:true}).press("Enter");
     await expect(chat.getByText("Hello. This is an offline mock reply.",{exact:true})).toBeVisible();
     await expect(canvas).toHaveAttribute("data-speaking","true");
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes("/chat.html"))?.close());
@@ -422,6 +438,22 @@ test("desktop avatar can move and reopen chat without restarting or replaying th
     await expect(chat.getByLabel("Conversation instructions")).toBeVisible();
     await expect(canvas).toHaveAttribute("data-speaking","false");
     expect(await avatar.evaluate(()=>Reflect.get(window,"testAudioReplayed"))).toBe(false);
+
+    // Exercise Sanctuary's composer and Stop against a held, synthetic broker stream.
+    await chat.getByRole("combobox",{name:"Dialogue provider"}).selectOption("lmstudio");
+    await chat.getByLabel("Exact model ID").fill("order-four-fixture");
+    await chat.getByLabel("LM Studio port").fill(String(endpoint.port));
+    await chat.getByRole("button",{name:"Save character settings"}).click();
+    await expect(chat.getByText("lmstudio · order-four-fixture",{exact:true})).toBeVisible();
+    await chat.getByRole("button",{name:"Close settings"}).click();
+    await chat.getByRole("textbox",{name:"Message",exact:true}).fill("Test a cancellable stream");
+    await chat.getByRole("button",{name:"Send",exact:true}).click();
+    const partial=chat.getByRole("log",{name:"Transcript"}).locator('[data-role="assistant"]').filter({hasText:"Partial reply stays visible."});
+    await expect(partial).toHaveAttribute("data-status","streaming");
+    await chat.getByRole("button",{name:"Stop",exact:true}).click();
+    await expect(partial).toHaveAttribute("data-status","interrupted");
+    expect(streamed).toBe(1);
+    expect(await readFile(join(dir,"network.log"),"utf8")).toBe("");
     const log=await readFile(join(dir,"preview-diagnostics.jsonl"),"utf8");
     expect(log.match(/"stage":"broker.started"/g)).toHaveLength(1);
     expect(log).not.toContain("One shared desktop turn");
@@ -430,5 +462,10 @@ test("desktop avatar can move and reopen chat without restarting or replaying th
     const restored=await app.firstWindow();
     await expect(restored).toHaveURL(/\/avatar\.html$/);
     expect(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]?.getPosition())).toEqual(saved);
-  } finally {await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});}
+  } finally {
+    await app.close().catch(()=>{});
+    server.closeAllConnections();
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+    await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  }
 });

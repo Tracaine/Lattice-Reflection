@@ -53,6 +53,7 @@ const op = z.discriminatedUnion("op", [
   z.strictObject({op:z.literal("memory.delete"), id:id}),
   z.strictObject({op:z.literal("history"), query:z.string().max(200), before:z.number().int().positive()}),
   z.strictObject({op:z.literal("speech"), messageId:id, requestId:id}),
+  z.strictObject({op:z.literal("speech.test"), requestId:id}),
   z.strictObject({op:z.literal("speech.cancel"), requestId:id}),
   z.strictObject({op:z.literal("transcribe"), requestId:id, pcm:z.instanceof(ArrayBuffer)}),
 ]);
@@ -107,7 +108,7 @@ const manage = async (value:unknown, post:(value:unknown)=>void, surface:string)
   const parsed = op.safeParse(value);
   if (!parsed.success) { post({type:"desktop.error",message:"Invalid settings or request."}); return; }
   const cmd = parsed.data;
-  if (surface === "chat" && (cmd.op === "speech" || cmd.op === "visual.simulate")) return;
+  if (surface === "chat" && (cmd.op === "speech" || cmd.op === "speech.test" || cmd.op === "visual.simulate")) return;
   if (surface === "avatar" && cmd.op === "transcribe") return;
   const charIndex = config.characters.findIndex(item=>item.id===session.selected);
   const current = scopeAt(charIndex);
@@ -139,9 +140,9 @@ const manage = async (value:unknown, post:(value:unknown)=>void, surface:string)
     post({type:"desktop.history",hits:page,next:page[0]?.ordinal ?? null}); return;
   }
   if (cmd.op === "speech.cancel") { if(media?.id===cmd.requestId) mediaCancel(); return; }
-  if (cmd.op === "speech" || cmd.op === "transcribe") {
+  if (cmd.op === "speech" || cmd.op === "speech.test" || cmd.op === "transcribe") {
     const settings = routeFor(current.characterId);
-    const useWindows = cmd.op === "speech" && "localVoice" in settings && settings.localVoice === true;
+    const useWindows = cmd.op === "speech.test" || cmd.op === "speech" && "localVoice" in settings && settings.localVoice === true;
     if (!settings.speech && !useWindows) {
       post({type:"desktop.media.error",requestId:cmd.requestId,message:"Enable speech for this character first."}); return;
     }
@@ -150,10 +151,14 @@ const manage = async (value:unknown, post:(value:unknown)=>void, surface:string)
     media = {id:cmd.requestId,controller};
     const signal=controller.signal;
     try {
-      if (cmd.op === "speech" && useWindows) {
-        const message = store.history(current.characterId, current.conversationId, 5).find(m => m.id === cmd.messageId);
-        if (message?.role !== "assistant" || message.status !== "complete" || !message.text) throw Error("Speech requires a completed reply.");
-        const pcm = await speakWindows(message.text, signal);
+      if (useWindows) {
+        let text = "Hello, Bill. This is my Windows voice. Can you hear me?";
+        if (cmd.op === "speech") {
+          const message = store.history(current.characterId, current.conversationId, 5).find(m => m.id === cmd.messageId);
+          if (message?.role !== "assistant" || message.status !== "complete" || !message.text) throw Error("Speech requires a completed reply.");
+          text = message.text;
+        }
+        const pcm = await speakWindows(text, signal);
         if (!signal.aborted) post({type:"desktop.pcm",requestId:cmd.requestId,pcm});
         return;
       }

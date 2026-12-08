@@ -229,6 +229,17 @@ else void app.whenReady().then(() => {
     window.on("close",()=>{clearTimeout(saveTimer);savePosition();});
     window.once("ready-to-show",()=>window.showInactive());
     let voiceEnabled=false;
+    let voiceVolume=.72;
+    ipcMain.on("companion:audio-log",(event,code:unknown)=>{
+      if(fromAvatar(event)&&typeof code==="string"&&/^[a-z_]{1,40}$/.test(code))previewLog(logPath,"audio.output",code);
+    });
+    ipcMain.on("companion:voice-volume",(event,level:unknown)=>{
+      if(fromChat(event)&&typeof level==="number"&&Number.isFinite(level)&&level>=0&&level<=1){
+        voiceVolume=level;
+        window.webContents.send("companion:voice-volume",level);
+      }
+    });
+    ipcMain.handle("companion:voice-volume",event=>owner(event)?voiceVolume:.72);
     const sendAvatar = (action:string) => {if(!window.isDestroyed())window.webContents.send("companion:host-action",action);};
     ipcMain.on("companion:voice-state",(event,enabled:unknown)=>{
       if(fromAvatar(event)&&typeof enabled==="boolean"){
@@ -239,7 +250,7 @@ else void app.whenReady().then(() => {
     ipcMain.handle("companion:voice-state",event=>owner(event)&&voiceEnabled);
     ipcMain.on("companion:host-action",(event,action:unknown)=>{
       if(fromAvatar(event)&&action==="chat"){showChat();return;}
-      if(fromChat(event)&&["voice.toggle","avatar.choose","avatar.clear"].includes(String(action)))sendAvatar(String(action));
+      if(fromChat(event)&&["voice.toggle","voice.test","avatar.choose","avatar.clear"].includes(String(action)))sendAvatar(String(action));
     });
     let drag:{px:number;py:number;x:number;y:number}|null=null;
     ipcMain.on("companion:drag",(event,phase:unknown,px:unknown,py:unknown)=>{

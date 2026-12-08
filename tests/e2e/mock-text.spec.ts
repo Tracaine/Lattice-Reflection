@@ -413,6 +413,12 @@ test("desktop avatar can move and reopen chat without restarting or replaying th
     await expect(sanctuary).toHaveCSS("display","grid");
     await chat.getByRole("button",{name:"Enable voice"}).click();
     await expect(chat.getByRole("button",{name:"Mute voice"})).toBeVisible();
+    if(process.platform==="win32"){
+      await chat.getByRole("button",{name:"Test Windows voice",exact:true}).click();
+      await expect(canvas).toHaveAttribute("data-speaking","true",{timeout:18000});
+      await chat.getByRole("button",{name:"Stop",exact:true}).click();
+      await expect(canvas).toHaveAttribute("data-speaking","false");
+    }
     await chat.getByRole("textbox",{name:"Message",exact:true}).fill("One shared desktop turn");
     await chat.getByRole("textbox",{name:"Message",exact:true}).press("Enter");
     await expect(chat.getByText("Hello. This is an offline mock reply.",{exact:true})).toBeVisible();

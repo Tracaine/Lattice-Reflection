@@ -1,3 +1,4 @@
+import { WebGLRenderer } from "three";
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import type { DesiredVisual, MouthShape, VisualReport } from "../../contracts/avatar-speech";
 import { demoManifest, mouthShapes } from "../../avatar/demo";
@@ -8,9 +9,9 @@ import { PreparedSlot } from "../../avatar-import/prepared-slot";
 import { DemoAvatar, makeRenderer } from "../../avatar/runtime";
 
 export type StageHandle = { replace:(bytes:ArrayBuffer|null, save:()=>Promise<void>)=>Promise<boolean> };
-export function Stage({avatar,face,desired,epoch,onReport,ref}:{
+export function Stage({avatar,face,desired,epoch,onReport,ref,transparent=false}:{
   avatar:ArrayBuffer|null; face:()=>Face; desired:DesiredVisual|null; epoch:number;
-  onReport:(epoch:number,report:VisualReport)=>void; ref?:Ref<StageHandle>;
+  onReport:(epoch:number,report:VisualReport)=>void; ref?:Ref<StageHandle>; transparent?:boolean;
 }) {
   const inputs = useRef({avatar,face,desired,epoch,onReport});
   inputs.current={avatar,face,desired,epoch,onReport};
@@ -78,7 +79,9 @@ export function Stage({avatar,face,desired,epoch,onReport,ref}:{
 
     async function start() {
       try {
-        renderer = makeRenderer(surface);
+        // Only the desktop surface drops the backdrop; leave the rig and motion unchanged.
+        renderer = transparent ? new WebGLRenderer({canvas:surface,antialias:true,alpha:true}) : makeRenderer(surface);
+        if (transparent) runtime.scene.background = null;
         renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
         observer.observe(surface);
         resize();
@@ -195,7 +198,7 @@ export function Stage({avatar,face,desired,epoch,onReport,ref}:{
       runtime.dispose();
       renderer?.dispose();
     };
-  }, [generation]);
+  }, [generation,transparent]);
 
   return <section className="stage" aria-label="Avatar stage">
     <canvas ref={canvas} aria-label="Pip demonstration avatar" />

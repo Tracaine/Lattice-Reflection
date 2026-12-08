@@ -79,6 +79,119 @@ const hello = z.strictObject({
   protocol: z.literal("companion"), supportedVersions: z.tuple([z.literal(1)]),
   clientId: z.uuidv4(), role: z.literal("owner_ui"),
 });
+type ClientPort = Electron.MessagePortMain;
+const clients = new Set<ClientPort>();
+const broadcast = (value:unknown) => { for (const port of clients) port.postMessage(value); };
+const session = new MockSession(store, {
+  characterId: profile.id, conversationId: conversation.id, channelId: conversation.channelId, avatarId: profile.avatarId,
+}, resolved, message => {
+  if (message.kind === "system.problem") previewLog(logPath, "dialogue.failed", message.body.code, message.body.diagnosticId);
+  broadcast(message);
+}, id => {
+  const settings = routeFor(id);
+  const selected = resolvePreviewRoute(config, settings, store.getProfile(id).revision, id, channel.id);
+  const kind = settings.kind;
+  const backend = kind === "mock" ? builtinMock(selected) :
+    directBackend({ ...settings, model: selected.profile.modelId, buffered: !selected.profile.capabilities.streaming },
+      () => providerKey(kind));
+  return { backend, selection: selected };
+});
+let media: {id:string;controller:AbortController} | null = null;
+const mediaCancel = () => { media?.controller.abort(); media = null; };
+const management = () => {
+  const selected = session.selected;
+  broadcast({ type:"desktop.state", profiles: config.characters.map(item=>store.getProfile(item.id)),
+    settings:routeFor(selected), memories:store.memories(selected), selected });
+};
+const manage = async (value:unknown, post:(value:unknown)=>void, surface:string) => {
+  const parsed = op.safeParse(value);
+  if (!parsed.success) { post({type:"desktop.error",message:"Invalid settings or request."}); return; }
+  const cmd = parsed.data;
+  if (surface === "chat" && (cmd.op === "speech" || cmd.op === "visual.simulate")) return;
+  if (surface === "avatar" && cmd.op === "transcribe") return;
+  const charIndex = config.characters.findIndex(item=>item.id===session.selected);
+  const current = scopeAt(charIndex);
+  if (cmd.op === "load") { management(); return; }
+  if (cmd.op === "visual.simulate") { session.simulateChannel(cmd.event); return; }
+  if (cmd.op === "select") {
+    const index = config.characters.findIndex(item=>item.id===cmd.characterId);
+    if (index < 0) throw new Error("Unknown character.");
+    mediaCancel();
+    session.select(scopeAt(index), management); return;
+  }
+  if (cmd.op === "profile") {
+    if (cmd.settings.kind!=="mock" && !cmd.settings.model) throw new Error("Enter an exact model ID.");
+    try {
+      if (cmd.characterId !== current.characterId) throw new StorageConflict("You switched characters before saving.");
+      store.saveDesktopProfile(cmd.characterId,cmd.expectedRevision,
+        {name:cmd.name,biography:cmd.biography,instructions:cmd.instructions},JSON.stringify(cmd.settings));
+    } catch (error) {
+      if (!(error instanceof StorageConflict)) throw error;
+      post({type:"desktop.profile.conflict",message:error.message}); return;
+    }
+  }
+  if (cmd.op === "memory.put") store.putMemory(current.characterId,cmd.id,cmd.text);
+  if (cmd.op === "memory.delete") store.deleteMemory(current.characterId,cmd.id);
+  if (cmd.op === "history") {
+    const hits = store.searchHistory(current.characterId,current.conversationId,cmd.query,cmd.before);
+    // Keep one management response bounded, even when individual messages are long.
+    let size = 0; const page = hits.slice().reverse().filter(entry => (size += entry.text.length) <= 65000).reverse();
+    post({type:"desktop.history",hits:page,next:page[0]?.ordinal ?? null}); return;
+  }
+  if (cmd.op === "speech.cancel") { if(media?.id===cmd.requestId) mediaCancel(); return; }
+  if (cmd.op === "speech" || cmd.op === "transcribe") {
+    const settings = routeFor(current.characterId);
+    const useWindows = cmd.op === "speech" && "localVoice" in settings && settings.localVoice === true;
+    if (!settings.speech && !useWindows) {
+      post({type:"desktop.media.error",requestId:cmd.requestId,message:"Enable speech for this character first."}); return;
+    }
+    mediaCancel();
+    const controller = new AbortController();
+    media = {id:cmd.requestId,controller};
+    const signal=controller.signal;
+    try {
+      if (cmd.op === "speech" && useWindows) {
+        const message = store.history(current.characterId, current.conversationId, 5).find(m => m.id === cmd.messageId);
+        if (message?.role !== "assistant" || message.status !== "complete" || !message.text) throw Error("Speech requires a completed reply.");
+        const pcm = await speakWindows(message.text, signal);
+        if (!signal.aborted) post({type:"desktop.pcm",requestId:cmd.requestId,pcm});
+        return;
+      }
+      const key=await providerKey("speech");
+      if(signal.aborted)return;
+      if(!key)throw Error("Add a key for OpenAI speech under Provider keys.");
+      const provider=openAISpeech({key,voice:settings.voice});
+      if (cmd.op==="speech") {
+        const message=store.history(current.characterId,current.conversationId,5).find(m=>m.id===cmd.messageId);
+        if(message?.role!=="assistant"||message.status!=="complete"||!message.text)throw Error("Speech requires a completed reply.");
+        const parts:ArrayBuffer[]=[];
+        let size=0,finished=false;
+        for await (const event of provider.synthesize({utteranceId:cmd.requestId,segmentId:cmd.requestId,text:message.text,voiceBindingId:cmd.requestId},signal)){
+          if(signal.aborted)return;
+          if(event.kind==="failed")throw Error(event.error.message);
+          if(event.kind==="finished")finished=true;
+          if(event.kind==="audio"){parts.push(event.pcm);size+=event.pcm.byteLength;}
+        }
+        if(!signal.aborted&&finished){
+          const pcm=new Uint8Array(size);let at=0;
+          for(const part of parts){pcm.set(new Uint8Array(part),at);at+=part.byteLength;}
+          post({type:"desktop.pcm",requestId:cmd.requestId,pcm:pcm.buffer});
+        }
+      } else {
+        const result=await provider.transcribe({captureId:cmd.requestId,pcm:cmd.pcm,sampleRate:24000,channels:1,language:null},signal);
+        if(!signal.aborted)post({type:"desktop.transcript",requestId:cmd.requestId,text:result.text});
+      }
+    } catch (error) {
+      if(!signal.aborted) {
+        previewLog(logPath, "speech.failed", useWindows ? "windows_voice" : "openai_speech");
+        post({type:"desktop.media.error",requestId:cmd.requestId,
+          message:error instanceof Error&&error.name==="Error"?error.message:"Speech request failed."});
+      }
+    } finally { if (media?.id===cmd.requestId) media=null; }
+    return;
+  }
+  management();
+};
 process.parentPort.on("message", event => {
   if(event.data?.type==="credentials.resolved" && typeof event.data.id==="string") {
     const value=event.data.value;
@@ -92,127 +205,20 @@ process.parentPort.on("message", event => {
     return;
   }
   const port = event.ports[0];
-  if (event.data !== "connect" || !port) return;
-  const session = new MockSession(store, {
-    characterId: profile.id, conversationId: conversation.id, channelId: conversation.channelId, avatarId: profile.avatarId,
-  }, resolved, message => {
-    if (message.kind === "system.problem") previewLog(logPath, "dialogue.failed", message.body.code, message.body.diagnosticId);
-    if (!closed) port.postMessage(message);
-  }, id => {
-    const settings = routeFor(id);
-    const selected = resolvePreviewRoute(config, settings, store.getProfile(id).revision, id, channel.id);
-    const kind = settings.kind;
-    const backend = kind === "mock" ? builtinMock(selected) :
-      directBackend({ ...settings, model: selected.profile.modelId, buffered: !selected.profile.capabilities.streaming },
-        () => providerKey(kind));
-    return { backend, selection: selected };
-  });
-  let closed = false;
-  let media: {id:string;controller:AbortController} | null = null;
-  const mediaCancel = () => { media?.controller.abort(); media = null; };
-  port.on("close", () => { closed = true; mediaCancel(); session.disconnect(); });
-  const post = (value:unknown) => { if (!closed) port.postMessage(value); };
-  const management = () => {
-    const selected = session.selected;
-    post({ type:"desktop.state", profiles: config.characters.map(item=>store.getProfile(item.id)),
-      settings:routeFor(selected), memories:store.memories(selected), selected });
-  };
-  const manage = async (value:unknown) => {
-    const parsed = op.safeParse(value);
-    if (!parsed.success) { post({type:"desktop.error",message:"Invalid settings or request."}); return; }
-    const cmd = parsed.data;
-    const charIndex = config.characters.findIndex(item=>item.id===session.selected);
-    const current = scopeAt(charIndex);
-    if (cmd.op === "load") { management(); return; }
-    if (cmd.op === "visual.simulate") { session.simulateChannel(cmd.event); return; }
-    if (cmd.op === "select") {
-      const index = config.characters.findIndex(item=>item.id===cmd.characterId);
-      if (index < 0) throw new Error("Unknown character.");
-      mediaCancel();
-      session.select(scopeAt(index), management); return;
-    }
-    if (cmd.op === "profile") {
-      if (cmd.settings.kind!=="mock" && !cmd.settings.model) throw new Error("Enter an exact model ID.");
-      try {
-        if (cmd.characterId !== current.characterId) throw new StorageConflict("You switched characters before saving.");
-        store.saveDesktopProfile(cmd.characterId,cmd.expectedRevision,
-          {name:cmd.name,biography:cmd.biography,instructions:cmd.instructions},JSON.stringify(cmd.settings));
-      } catch (error) {
-        if (!(error instanceof StorageConflict)) throw error;
-        post({type:"desktop.profile.conflict",message:error.message}); return;
-      }
-    }
-    if (cmd.op === "memory.put") store.putMemory(current.characterId,cmd.id,cmd.text);
-    if (cmd.op === "memory.delete") store.deleteMemory(current.characterId,cmd.id);
-    if (cmd.op === "history") {
-      const hits = store.searchHistory(current.characterId,current.conversationId,cmd.query,cmd.before);
-      // Keep one management response bounded, even when individual messages are long.
-      let size = 0; const page = hits.slice().reverse().filter(entry => (size += entry.text.length) <= 65000).reverse();
-      post({type:"desktop.history",hits:page,next:page[0]?.ordinal ?? null}); return;
-    }
-    if (cmd.op === "speech.cancel") { if(media?.id===cmd.requestId) mediaCancel(); return; }
-    if (cmd.op === "speech" || cmd.op === "transcribe") {
-      const settings = routeFor(current.characterId);
-      const useWindows = cmd.op === "speech" && "localVoice" in settings && settings.localVoice === true;
-      if (!settings.speech && !useWindows) {
-        post({type:"desktop.media.error",requestId:cmd.requestId,message:"Enable speech for this character first."}); return;
-      }
-      mediaCancel();
-      const controller = new AbortController();
-      media = {id:cmd.requestId,controller};
-      const signal=controller.signal;
-      try {
-        if (cmd.op === "speech" && useWindows) {
-          const message = store.history(current.characterId, current.conversationId, 5).find(m => m.id === cmd.messageId);
-          if (message?.role !== "assistant" || message.status !== "complete" || !message.text) throw Error("Speech requires a completed reply.");
-          const pcm = await speakWindows(message.text, signal);
-          if (!signal.aborted) post({type:"desktop.pcm",requestId:cmd.requestId,pcm});
-          return;
-        }
-        const key=await providerKey("speech");
-        if(signal.aborted)return;
-        if(!key)throw Error("Add a key for OpenAI speech under Provider keys.");
-        const provider=openAISpeech({key,voice:settings.voice});
-        if (cmd.op==="speech") {
-          const message=store.history(current.characterId,current.conversationId,5).find(m=>m.id===cmd.messageId);
-          if(message?.role!=="assistant"||message.status!=="complete"||!message.text)throw Error("Speech requires a completed reply.");
-          const parts:ArrayBuffer[]=[];
-          let size=0,finished=false;
-          for await (const event of provider.synthesize({utteranceId:cmd.requestId,segmentId:cmd.requestId,text:message.text,voiceBindingId:cmd.requestId},signal)){
-            if(signal.aborted)return;
-            if(event.kind==="failed")throw Error(event.error.message);
-            if(event.kind==="finished")finished=true;
-            if(event.kind==="audio"){parts.push(event.pcm);size+=event.pcm.byteLength;}
-          }
-          if(!signal.aborted&&finished){
-            const pcm=new Uint8Array(size);let at=0;
-            for(const part of parts){pcm.set(new Uint8Array(part),at);at+=part.byteLength;}
-            post({type:"desktop.pcm",requestId:cmd.requestId,pcm:pcm.buffer});
-          }
-        } else {
-          const result=await provider.transcribe({captureId:cmd.requestId,pcm:cmd.pcm,sampleRate:24000,channels:1,language:null},signal);
-          if(!signal.aborted)post({type:"desktop.transcript",requestId:cmd.requestId,text:result.text});
-        }
-      } catch (error) {
-        if(!signal.aborted) {
-          previewLog(logPath, "speech.failed", useWindows ? "windows_voice" : "openai_speech");
-          post({type:"desktop.media.error",requestId:cmd.requestId,
-            message:error instanceof Error&&error.name==="Error"?error.message:"Speech request failed."});
-        }
-      } finally { if (media?.id===cmd.requestId) media=null; }
-      return;
-    }
-    management();
-  };
+  const surface = event.data?.surface;
+  if (event.data?.type !== "connect" || !port || !["avatar","chat","combined"].includes(surface)) return;
   let ready = false;
+  let closed = false;
+  const post = (value:unknown) => { if (!closed) port.postMessage(value); };
+  port.on("close", () => { closed = true; clients.delete(port); });
   port.on("message", message => {
     if (ready) {
       if (message.data?.type === "desktop.management") {
-        void manage(message.data.body).catch(() => {
+        void manage(message.data.body, post, surface).catch(() => {
           previewLog(logPath, "desktop.request_failed");
           post({type:"desktop.error",message:"The requested local operation could not be completed."});
         });
-      } else if (message.data?.kind === "visual.report") session.visualReport(message.data);
+      } else if (message.data?.kind === "visual.report") { if (surface !== "chat") session.visualReport(message.data); }
       else void session.receive(message.data);
       return;
     }
@@ -224,6 +230,7 @@ process.parentPort.on("message", event => {
       clientId: result.data.clientId, heartbeatMs: 500, maximumControlBytes: 262144,
     };
     port.postMessage(welcome);
+    clients.add(port);
     session.snapshot();
     management();
   });

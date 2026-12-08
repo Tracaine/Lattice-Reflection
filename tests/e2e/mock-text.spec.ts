@@ -9,6 +9,7 @@ const desktop = resolve(fileURLToPath(new URL("../../apps/desktop/", import.meta
 const requireDesktop = createRequire(new URL("../../apps/desktop/package.json", import.meta.url));
 
 const args = [
+  "--combined-preview",
   ...(process.env.REFLECTION_TEST_SOFTWARE_GL ?
     ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] : []),
   ...(process.env.REFLECTION_TEST_FAKE_AUDIO ? ["--disable-audio-output"] : []),
@@ -341,4 +342,93 @@ test("speaks a completed reply with the Windows voice and no provider key", asyn
     await app.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
+});
+
+test("desktop avatar can move and reopen chat without restarting or replaying the turn",async()=>{
+  test.setTimeout(45000);
+  const dir=await mkdtemp(join(tmpdir(),"reflection-two-windows-"));
+  const launch=()=>electron.launch({
+    executablePath:process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
+    args:args.filter(arg=>arg!=="--combined-preview"),timeout:10000,
+    env:{...Object.fromEntries(Object.entries(process.env).filter((e):e is [string,string]=>e[1]!==undefined)),OPEN_COMPANION_TEST_DATA:dir},
+  });
+  let app=await launch();
+  try {
+    const avatar=await app.firstWindow();
+    await expect(avatar).toHaveURL(/\/avatar\.html$/);
+    const canvas=avatar.locator("canvas");
+    await expect(canvas).toHaveAttribute("data-speaking","false",{timeout:10000});
+    const original=await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]?.getPosition());
+    expect(app.windows()).toHaveLength(1);
+    const box=await canvas.boundingBox();
+    if(!box)throw Error("Avatar canvas is unavailable.");
+    await avatar.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await avatar.mouse.down();
+    await avatar.mouse.move(box.x+box.width/2-50,box.y+box.height/2-40);
+    await avatar.mouse.up();
+    await expect.poll(()=>app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]?.getPosition())).not.toEqual(original);
+    const saved=await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]?.getPosition());
+    await expect.poll(async()=>{try {
+      const point=JSON.parse(await readFile(join(dir,"avatar-position.json"),"utf8"));
+      return [point.x,point.y];
+    } catch {return null;}}).toEqual(saved);
+
+    // Open the actual Electron context menu, then invoke its native items in the main process.
+    await app.evaluate(({Menu})=>{
+      const state=globalThis as typeof globalThis & {reflectionMenu?:Electron.Menu};
+      Menu.prototype.popup=function(){state.reflectionMenu=this;};
+    });
+    const menu=async(label:string)=>{
+      await canvas.click({button:"right"});
+      await expect.poll(()=>app.evaluate(()=>((globalThis as typeof globalThis & {reflectionMenu?:Electron.Menu}).reflectionMenu?.items??[]).map(i=>i.label)))
+        .toEqual(expect.arrayContaining(["Open Chat","Settings","Stop","Quit"]));
+      await app.evaluate(({BrowserWindow},label)=>{
+        const state=globalThis as typeof globalThis & {reflectionMenu?:Electron.Menu};
+        const item=state.reflectionMenu?.items.find(i=>i.label===label);
+        if(!item)throw Error("Missing native menu item: "+label);
+        item.click(item,BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith("/avatar.html")),new Event("click"));
+        delete state.reflectionMenu;
+      },label);
+    };
+    const opened=app.waitForEvent("window");
+    await menu("Open Chat");
+    let chat=await opened;
+    await expect(chat).toHaveURL(/\/chat\.html$/);
+    await expect(chat.locator("canvas")).toHaveCount(0);
+    await chat.getByRole("button",{name:"Enable voice"}).click();
+    await expect(chat.getByRole("button",{name:"Mute voice"})).toBeVisible();
+    await chat.getByRole("textbox",{name:"Message",exact:true}).fill("One shared desktop turn");
+    await chat.getByRole("button",{name:"Send",exact:true}).click();
+    await expect(chat.getByText("Hello. This is an offline mock reply.",{exact:true})).toBeVisible();
+    await expect(canvas).toHaveAttribute("data-speaking","true");
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes("/chat.html"))?.close());
+    await expect.poll(()=>app.windows().length).toBe(1);
+    expect(avatar.isClosed()).toBe(false);
+    await expect(canvas).toHaveAttribute("data-speaking","false",{timeout:9000});
+    await avatar.evaluate(()=>{
+      const node=document.querySelector("canvas")!;
+      let replayed=false;
+      const monitor=new MutationObserver(entries=>{
+        if(entries.some(e=>e.oldValue==="true")||node.dataset.speaking==="true")replayed=true;
+      });
+      monitor.observe(node,{attributeFilter:["data-speaking"],attributeOldValue:true});
+      Object.defineProperty(window,"testAudioReplayed",{get:()=>replayed});
+    });
+    const reopened=app.waitForEvent("window");
+    await menu("Settings");
+    chat=await reopened;
+    await expect(chat.getByText("One shared desktop turn",{exact:true})).toHaveCount(1);
+    await expect(chat.getByText("Hello. This is an offline mock reply.",{exact:true})).toHaveCount(1);
+    await expect(chat.getByLabel("Conversation instructions")).toBeVisible();
+    await expect(canvas).toHaveAttribute("data-speaking","false");
+    expect(await avatar.evaluate(()=>Reflect.get(window,"testAudioReplayed"))).toBe(false);
+    const log=await readFile(join(dir,"preview-diagnostics.jsonl"),"utf8");
+    expect(log.match(/"stage":"broker.started"/g)).toHaveLength(1);
+    expect(log).not.toContain("One shared desktop turn");
+    await app.close();
+    app=await launch();
+    const restored=await app.firstWindow();
+    await expect(restored).toHaveURL(/\/avatar\.html$/);
+    expect(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]?.getPosition())).toEqual(saved);
+  } finally {await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});}
 });

@@ -619,7 +619,7 @@ test("new characters keep separate rigs, conversations and model assignments acr
     await expect(avatar.getByText("Beta rig · Reflection fixtures · 1 mouth target",{exact:true})).toHaveCount(1);
     await expect(chat.getByText("Offline mock conversation",{exact:true})).toBeVisible();
     await picker().selectOption({label:"Alpha fixture"});
-    await expect(chat.getByText("Alpha history",{exact:true})).toBeVisible();
+    await expect(chat.getByRole("log",{name:"Transcript"}).getByText("Alpha history",{exact:true})).toBeVisible();
     await expect(chat.getByText("compatible · alpha-dialogue",{exact:true})).toBeVisible();
     await expect(avatar.getByText("Alpha rig · Reflection fixtures · 1 mouth target",{exact:true})).toHaveCount(1);
     await chat.getByRole("button",{name:"Settings",exact:true}).click();

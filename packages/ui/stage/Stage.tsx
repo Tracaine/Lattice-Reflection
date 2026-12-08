@@ -55,9 +55,9 @@ export function Stage({avatar,face,desired,epoch,onReport,ref}:{
       runtime.camera.aspect = width / height;
       if (imported) {
         // Include feet and raised hands; the demo's waist-up camera hides the dance.
-        const distance = Math.max(1.15, .85 / runtime.camera.aspect) / Math.tan(runtime.camera.fov * Math.PI / 360);
-        runtime.camera.position.set(0, 1, distance);
-        runtime.camera.lookAt(0, 1, 0);
+        const distance = Math.max(1.25, .90 / runtime.camera.aspect) / Math.tan(runtime.camera.fov * Math.PI / 360);
+        runtime.camera.position.set(0, 1.08, distance);
+        runtime.camera.lookAt(0, 1.08, 0);
       }
       runtime.camera.updateProjectionMatrix();
     };

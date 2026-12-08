@@ -70,10 +70,11 @@ export class ReplySpeech {
           job.outstanding.add(utteranceId);
           this.sink?.({type:"desktop.speech.segment",lane:{...job.lane,utteranceId},pcm,label:job.voice.label});
           this.log("segment_ready");
-        }catch{
+        }catch(error){
           if(signal.aborted||this.job!==job)return;
+          const stage=error instanceof Error&&"stage" in error&&typeof error.stage==="string" ? error.stage : "segment_failed";
           job.waiting.length=0;job.sealed=true;
-          this.log("segment_failed");this.sink?.({type:"desktop.speech.problem",message:"Speech output failed. The reply is still in chat."});
+          this.log(stage);this.sink?.({type:"desktop.speech.problem",message:"Speech output failed. The reply is still in chat."});
         }
       }
     }finally{job.running=false;}

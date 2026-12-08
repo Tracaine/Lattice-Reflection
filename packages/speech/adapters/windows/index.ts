@@ -69,7 +69,22 @@ export function readWindowsVoiceWave(wave: Buffer): ArrayBuffer {
   throw invalid();
 }
 
+class WindowsVoiceError extends Error {
+  constructor(message:string,readonly stage:string,readonly canRetry:boolean){super(message);}
+}
+
 export async function speakWindows(text: string, signal: AbortSignal): Promise<ArrayBuffer> {
+  try{return await renderVoice(text,signal);}
+  catch(error){
+    signal.throwIfAborted();
+    if(!(error instanceof WindowsVoiceError)||!error.canRetry)throw error;
+    // Windows' local speech process can fail to start or emit a WAV once.
+    // Nothing has reached the playback queue yet. Never retry a stopped job.
+    return renderVoice(text,signal);
+  }
+}
+
+async function renderVoice(text: string, signal: AbortSignal): Promise<ArrayBuffer> {
   signal.throwIfAborted();
   const root = process.env.SystemRoot;
   if (process.platform !== "win32" || !root || !isAbsolute(root)) throw new Error("Windows voice is only available on Windows.");
@@ -81,19 +96,22 @@ export async function speakWindows(text: string, signal: AbortSignal): Promise<A
       ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
       { encoding: "buffer", windowsHide: true, timeout: 15_000, maxBuffer: 4_000_000, signal },
       (error, stdout) => error
-        ? reject(new Error(
+        ? reject(new WindowsVoiceError(
           error.code === 11 ? "The Windows desktop speech engine is unavailable." :
           error.code === 12 ? "No compatible Windows desktop voice is available." :
           error.code === 13 ? "Windows voice could not read the reply." :
           error.code === 14 ? "Windows voice could not open its audio stream." :
           error.code === 15 ? "The Windows speech engine could not synthesize audio." :
           error.code === 16 ? "Windows voice could not return the audio." :
-          "Windows voice did not start or finish."
+          "Windows voice did not start or finish.",
+          ({11:"windows_assembly",12:"windows_no_voice",13:"windows_input",14:"windows_stream",15:"windows_synthesis",16:"windows_output"} as Record<number,string>)[Number(error.code)]??"windows_process",
+          !(typeof error.code==="number"&&[11,12,13].includes(error.code))
         ))
         : resolve(stdout));
     child.stdin?.on("error", () => { /* execFile reports failed or cancelled processes. */ });
     child.stdin?.end(Buffer.from(excerpt, "utf8").toString("base64"), "ascii");
   });
   signal.throwIfAborted();
-  return readWindowsVoiceWave(wave);
+  try{return readWindowsVoiceWave(wave);}
+  catch{throw new WindowsVoiceError("Windows returned an unsupported voice audio format.","windows_wav",true);}
 }

@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld("companionHost", {
   credentials(op:"status"|"save"|"remove", slot?:string, value?:string, scope?:string) {
     return ipcRenderer.invoke("companion:credentials",op,slot,value,scope);
   },
+  buildInfo(){return ipcRenderer.invoke("companion:build-info");},
+  openLogs(){return ipcRenderer.invoke("companion:open-logs");},
   backup() { return ipcRenderer.invoke("companion:data","backup"); },
   restore() { return ipcRenderer.invoke("companion:data","restore"); },
   avatar(op: string, id: string, token?: string) { return ipcRenderer.invoke("companion:avatar",op,id,token); },

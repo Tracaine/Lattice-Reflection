@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
 import type { CommandBodies, CompanionCommand, CompanionEvent, Hello, Snapshot, Welcome, RendererReport } from "../../contracts/companion";
-import type { MessageView } from "../../contracts/common";
+import type { MessageView, SavedEpisode, TextAttachment } from "../../contracts/common";
 import type { CharacterProfile } from "../../contracts/management";
 import type { MicrophoneState } from "../../contracts/desktop-voice";
 import type { CredentialReply, ProviderSlot } from "../../contracts/credentials";
@@ -18,7 +18,7 @@ type ArchivedMessage = {cursor:number;editId:string;messageId:string;role:"user"
 type SavedConnection = {slot:"lmstudio"|"compatible";baseUrl:string;bearer:boolean;revision:number};
 type SanctuaryBinding = {characterId:string;userId:string;baseUrl:string;bearer:boolean;revision:number};
 type MemoryDiagnostic = Extract<CompanionEvent,{kind:"memory.diagnostic"}>["body"];
-type DesktopState = {connections:SavedConnection[];sanctuary:SanctuaryBinding|null;conversationId:string;conversations:SavedConversation[];type:"desktop.state";profiles:CharacterProfile[];selected:string;settings:Settings;memories:Array<{id:string;text:string}>};
+type DesktopState = {connections:SavedConnection[];sanctuary:SanctuaryBinding|null;conversationId:string;conversations:SavedConversation[];type:"desktop.state";profiles:CharacterProfile[];selected:string;settings:Settings;memories:Array<{id:string;text:string}>;episodes:SavedEpisode[]};
 type Wire = { port: MessagePort; welcome: Welcome; snapshot: Snapshot };
 type AvatarResult = {bytes?:ArrayBuffer|null;error?:string;cancelled?:boolean;token?:string};
 declare global {
@@ -39,6 +39,7 @@ declare global {
     onMicState(listener:(state:MicrophoneState)=>void):()=>void;takeMicDraft(conversationId:string):void;
     avatar(op:"load"|"choose"|"clear"|"commit"|"discard",id:string,token?:string):Promise<AvatarResult>;
     credentials(op:"status"|"save"|"remove",slot?:ProviderSlot,value?:string,scope?:string):Promise<CredentialReply>;
+    buildInfo?():Promise<string|null>;openLogs?():Promise<boolean>;
     backup?():Promise<{message?:string;error?:string}>;restore?():Promise<{message?:string;error?:string}>;
   } }
 }
@@ -75,7 +76,7 @@ export type ChatSkin = {
     settingsOpen:boolean;onToggleSettings:()=>void;problem:string;conversationControls:ReactNode}>;
   Transcript:ComponentType<{messages:readonly MessageView[];character:string;conversationId:string|null;
     canEdit:boolean;editing:string|null;onEdit:(id:string)=>void;onCancel:()=>void;
-    onRevise:(message:MessageView,text:string|null)=>void}>;
+    onRevise:(message:MessageView,text:string|null)=>void;onRemember:(message:MessageView)=>void}>;
   Composer:ComponentType<{value:string;onChange:(value:string)=>void;onSend:()=>void;disabled:boolean;
     sendDisabled:boolean;inputRef:RefObject<HTMLTextAreaElement|null>;children?:ReactNode}>;
 };
@@ -91,6 +92,14 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
   const [editing,setEditing]=useState<string|null>(null);
   const revisionCommandId=useRef<string|null>(null);
   const [memoryDiagnostic,setMemoryDiagnostic]=useState<MemoryDiagnostic|null>(null);
+  const [buildId,setBuildId]=useState("");
+  const [attachment,setAttachment]=useState<TextAttachment|null>(null);
+  const [readingFile,setReadingFile]=useState(false);
+  const fileRead=useRef(0);
+  const [episodeEdit,setEpisodeEdit]=useState<{messageId:string;conversationId:string;revision:number;text:string}|null>(null);
+  const [episodeSource,setEpisodeSource]=useState<{id:string;text:string}|null>(null);
+  const [episodeStatus,setEpisodeStatus]=useState("");
+  const [episodeContext,setEpisodeContext]=useState<string[]>([]);
   const [newCharacter,setNewCharacter]=useState("");
   const [settingsOpen,setSettingsOpen]=useState(()=>location.search==="?settings=1");
   const settingsPanel=useRef<HTMLDetailsElement|null>(null);
@@ -181,6 +190,9 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
       epoch:observedEpoch, characterId:w.snapshot.characterId, reportSeq:++reportSeq.current, body } satisfies RendererReport);
   }
   useEffect(()=>{
+    if(surface!=="avatar")void window.companionHost.buildInfo?.().then(value=>setBuildId(value??"")).catch(()=>{});
+  },[surface]);
+  useEffect(()=>{
     const player=presentation?new DialogueAudio(setVoiceStatus,code=>{
       if(desktopAvatar)window.companionHost.audioLog(code);
     }):null;
@@ -207,7 +219,7 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
           if(presentation)cancelCapture();
           dictation.current=null;setDraft("");setHistory(null);setBefore(null);setOfferedDraft(null);
           if(!presentation){setRecording(false);setMic(blankMic);}
-          setEditing(null);setVersions(null);setVersionNext(null);setConfirmDelete(false);setMemoryDiagnostic(null);
+          setEditing(null);setVersions(null);setVersionNext(null);setConfirmDelete(false);setMemoryDiagnostic(null);setEpisodeEdit(null);setEpisodeSource(null);setEpisodeStatus("");setEpisodeContext([]);fileRead.current++;setAttachment(null);setReadingFile(false);
         }
         const changed=stateRef.current?.conversationId!==data.conversationId;
         stateRef.current=data;setState(data);
@@ -215,6 +227,11 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
         if(changed&&!presentation&&micInbox.current)useMicUpdate(micInbox.current);
         return true;
       }
+      if(data.type==="desktop.episode.source"){
+        if(stateRef.current?.selected===data.characterId)setEpisodeSource({id:data.id,text:data.text});
+        return true;
+      }
+      if(data.type==="desktop.episode.saved"){setEpisodeEdit(null);setEpisodeSource(null);setEpisodeStatus(data.message);return true;}
       if(data.type==="desktop.profile.conflict"){setProfileConflict(data.message);return true;}
       if(data.type==="desktop.error"){setProblem(data.message);return true;}
       if(data.type==="desktop.conversations"){
@@ -285,7 +302,7 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
       if(event.kind==="command.result"&&event.body.commandId===inputCommandId.current){
         inputCommandId.current=null;
         if(event.body.status==="accepted"){
-          setDraft("");setOfferedDraft(null);
+          setDraft("");setOfferedDraft(null);setAttachment(null);
           const conversationId=wire.current?.snapshot.conversationId;
           if(surface==="chat"&&conversationId)window.companionHost.takeMicDraft(conversationId);
         }
@@ -296,9 +313,11 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
         if(event.body.status==="accepted"){setEditing(null);setHistory(null);setVersions(null);setVersionNext(null);}
         else {setPending(false);setProblem(event.body.error?.message??"Could not revise this message.");}
       }
+      if(event.kind==="episode.context")setEpisodeContext(event.body.ids);
+      if(event.kind==="presentation.reset")setEpisodeContext([]);
       if(event.kind==="memory.diagnostic")setMemoryDiagnostic(event.body);
       if(event.kind==="turn.started"){
-        setMemoryDiagnostic(null);
+        setMemoryDiagnostic(null);setEpisodeContext([]);
         const {userMessage,assistantMessageId,turnId}=event.body;
         stopVoice();
         if(presentation&&(capture.current||dictation.current))cancelCapture();
@@ -526,9 +545,24 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
   }
 
   const selected=state?.profiles.find(profile=>profile.id===state.selected);
+  const attachmentsSupported=Boolean(state&&state.settings.kind!=="mock"&&state.settings.kind!=="sanctuary");
+  async function chooseTextFile(file:File){
+    if(!attachmentsSupported||pending||recording)return;
+    const read=++fileRead.current;
+    if(!/^[^\p{Cc}\\/]+\.(txt|md|markdown)$/iu.test(file.name)||!file.name.isWellFormed()||file.name.length>180||file.size>24000){
+      setProblem("Choose a .txt or Markdown file up to 24 KB. Images and other formats are not supported in this build.");return;
+    }
+    setReadingFile(true);setProblem("");
+    try{
+      const content=new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer());
+      if(!content.trim()||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(content))throw new Error();
+      if(read===fileRead.current)setAttachment({name:file.name,content});
+    }catch{if(read===fileRead.current)setProblem("That file is empty or not UTF-8 text.");}
+    finally{if(read===fileRead.current)setReadingFile(false);}
+  }
   const send=()=>{
-    if(!ready||pending||recording||!draft.trim()||!draft.isWellFormed())return;
-    stopVoice();setProblem("");setPending(true);command("input.submit",{text:draft,clientInputId:crypto.randomUUID(),source:"desktop_text"});
+    if(!ready||pending||recording||readingFile||!draft.trim()||!draft.isWellFormed()||(attachment&&!attachmentsSupported))return;
+    stopVoice();setProblem("");setPending(true);command("input.submit",{text:draft,clientInputId:crypto.randomUUID(),source:"desktop_text",...(attachment?{attachment}:{})});
   };
   const stop = () => {stopVoice();cancelCapture();command("turn.interrupt",{reason:"stop_button"});};
   hostAction.current=action=>{
@@ -542,6 +576,7 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
     if(action==="mic.refresh")void refreshInputs();
     if(action==="mic.draft.taken")micState({draft:null,status:""});
     if(action==="stop")stop();
+    if(action==="visual.dance")command("visual.set_manual",{activity:"dance",durationMs:5000});
     if(action==="avatar.choose"&&!pending&&!importing)void changeAvatar("choose");
     if(action==="avatar.clear"&&!pending&&!importing)void changeAvatar("clear");
   };
@@ -728,6 +763,31 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
         </details>
         <ProviderKeys disabled={pending||recording} command={window.companionHost.credentials}
           endpoints={{...Object.fromEntries(connections.map(c=>[c.slot,c.baseUrl])),...(state.sanctuary?{sanctuary:state.sanctuary.baseUrl}:{})}}/>
+        <details open={episodeEdit!==null?true:undefined}><summary>Saved episodes</summary>
+          <p>Save concrete events from your own messages. Reflection can recall relevant episodes in new chats
+            with this character. It does not infer moods or change their instructions.
+            {state.settings.kind==="sanctuary"&&" Sanctuary uses its own memory; these episodes are not sent to it."}</p>
+          <output aria-live="polite">{episodeStatus}</output>
+          {episodeEdit&&<form onSubmit={event=>{
+            event.preventDefault();
+            manage({op:"episode.put",characterId:state.selected,...episodeEdit});setProblem("");
+          }}>
+            <label>Concrete episode <textarea required maxLength={1000} value={episodeEdit.text}
+              onChange={event=>setEpisodeEdit({...episodeEdit,text:event.target.value})}/></label>
+            <button disabled={!episodeEdit.text.trim()}>Save episode</button>
+            <button type="button" onClick={()=>setEpisodeEdit(null)}>Cancel episode</button>
+          </form>}
+          {!state.episodes.length&&<p>No saved episodes. Use Remember on one of your messages.</p>}
+          {state.episodes.map(episode=><article key={episode.id}>
+            <p>{episode.text}</p>
+            <small>{episode.sourceCurrent?new Date(episode.createdAtMs).toLocaleDateString():"Source edited or removed. This episode will not be recalled."}</small>
+            {episode.sourceCurrent&&<button type="button" onClick={()=>episodeSource?.id===episode.id?setEpisodeSource(null):
+              manage({op:"episode.source",characterId:state.selected,id:episode.id})}>{episodeSource?.id===episode.id?"Hide source":"Show source"}</button>}
+            {episode.sourceCurrent&&<button type="button" onClick={()=>setEpisodeEdit({messageId:episode.messageId,conversationId:episode.conversationId,revision:episode.revision,text:episode.text})}>Edit episode</button>}
+            <button type="button" onClick={()=>manage({op:"episode.delete",characterId:state.selected,id:episode.id})}>Remove episode</button>
+            {episodeSource?.id===episode.id&&<blockquote>{episodeSource.text}</blockquote>}
+          </article>)}
+        </details>
         <details><summary>Reviewed memories</summary>
           <p>{state.settings.kind==="sanctuary"?"These local notes are not sent to Sanctuary. The backend retrieves its own memories.":
             "Private to this character. Only saved notes that match a new message are included as context."}</p>
@@ -744,6 +804,11 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
           {history&&<div>{history.length===0?<p>No more matching messages.</p>:history.map(m=><p key={m.id}><strong>{m.role==="user"?"You":selected.name}:</strong> {m.text}</p>)}
             {before!==null&&<button onClick={()=>manage({op:"history",query,before})}>Older matches</button>}</div>}
         </details>
+        {buildId&&<details><summary>Build and logs</summary>
+          <p>Build <code>{buildId}</code></p>
+          <button type="button" onClick={()=>void window.companionHost.openLogs?.()}>Open Logs</button>
+          <p>Logs contain stage and error codes, not conversations or keys.</p>
+        </details>}
         {window.companionHost.backup&&<details><summary>Data backup</summary>
           <p>Copies the local SQLite database. Copied avatar files are separate.</p>
           <button onClick={()=>void window.companionHost.backup?.().then(r=>setSaveNote(r.error??r.message??""))}>Save database backup</button>
@@ -751,7 +816,15 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
           <output>{saveNote}</output>
         </details>}
       </>;
-  const sendDisabled = !ready||pending||recording||!draft.trim();
+  const attachmentControls=<div className="row">
+    {attachmentsSupported&&<label>Attach text or Markdown <input type="file" aria-label="Attach text or Markdown"
+      accept=".txt,.md,.markdown,text/plain,text/markdown" disabled={pending||recording||readingFile} onChange={event=>{
+        const file=event.currentTarget.files?.[0];event.currentTarget.value="";if(file)void chooseTextFile(file);
+      }}/></label>}
+    {attachment&&<><small role="status">{attachment.name}{!attachmentsSupported?" · switch to a direct model or remove":""}</small>
+      <button type="button" disabled={pending} onClick={()=>setAttachment(null)}>Remove attachment</button></>}
+  </div>;
+  const sendDisabled = !ready||pending||recording||readingFile||!draft.trim()||!!attachment&&!attachmentsSupported;
   const canEdit=ready&&!pending&&!recording;
   const revise=(message:MessageView,text:string|null)=>{
     if(!canEdit||(text!==null&&(!text.trim()||!text.isWellFormed())))return;
@@ -784,6 +857,9 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
         }}/>
     </div>
     {matches?.length===0&&<small>No matching saved chats.</small>}
+    {!!episodeContext.length&&<details><summary>Episode context sent with the latest reply</summary>
+      <ul>{episodeContext.map(id=><li key={id}>{state.episodes.find(e=>e.id===id)?.text??"Episode no longer saved"}</li>)}</ul>
+    </details>}
     <details>
       <summary>Conversation options</summary>
       <button type="button" onClick={()=>loadVersions()}>Previous versions</button>
@@ -805,9 +881,14 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
     const {Layout,Transcript,Composer}=skin;
     return <Layout header={header} transcript={<Transcript messages={messages}
       character={selected?.name??"Companion"} conversationId={wire.current?.snapshot.conversationId??null}
-      canEdit={canEdit} editing={editing} onEdit={setEditing} onCancel={()=>setEditing(null)} onRevise={revise}/>}
+      canEdit={canEdit} editing={editing} onEdit={setEditing} onCancel={()=>setEditing(null)} onRevise={revise}
+      onRemember={message=>{
+        if(!state)return;
+        setEpisodeEdit({conversationId:state.conversationId,messageId:message.id,revision:message.revision,text:Array.from(message.text).slice(0,500).join("")});
+        setEpisodeStatus("");setSettingsOpen(true);
+      }}/>}
       composer={<Composer value={draft} onChange={setDraft} onSend={send} disabled={pending}
-        sendDisabled={sendDisabled} inputRef={draftRef}>{voiceControls}<div className="row">{micControls}</div></Composer>}
+        sendDisabled={sendDisabled} inputRef={draftRef}>{voiceControls}<div className="row">{micControls}</div>{attachmentControls}</Composer>}
       settings={settings} conversationControls={conversationControls} settingsOpen={settingsOpen} onToggleSettings={()=>setSettingsOpen(open=>!open)} problem={problem}/>;
   }
   return <div className={presentation?"desktop-layout":"desktop-layout desktop-chat"}>

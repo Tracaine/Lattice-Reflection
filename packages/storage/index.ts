@@ -1,6 +1,6 @@
 import { DatabaseSync, backup } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import type { JsonValue, MessageView } from "../contracts/common";
+import type { JsonValue, MessageView, SavedEpisode, TextAttachment } from "../contracts/common";
 import type { CharacterProfile } from "../contracts/management";
 import { initialMigration, conversationHistoryMigration, providerConnectionsMigration } from "./migration";
 
@@ -8,7 +8,7 @@ type FailurePoint = "migration" | "accept" | "checkpoint";
 type Options = { now?: () => number; beforeCommit?: (point: FailurePoint) => void };
 type Submission = {
   characterId: string; conversationId: string; commandId: string; clientInputId: string;
-  source: "desktop_text" | "transcribed_voice"; text: string; frozenContext: JsonValue;
+  source: "desktop_text" | "transcribed_voice"; text: string; frozenContext: JsonValue; attachment?:TextAttachment|undefined;
 };
 type HistoryRow = MessageView & { ordinal:number };
 export type SanctuaryConnection = {characterId:string;userId:string;baseUrl:string;bearer:boolean;revision:number};
@@ -37,6 +37,14 @@ export class CompanionStore {
         CREATE TABLE IF NOT EXISTS desktop_sanctuary (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
           characterId TEXT NOT NULL REFERENCES characters(id), userId TEXT NOT NULL,
           baseUrl TEXT NOT NULL, bearer INTEGER NOT NULL CHECK(bearer IN (0,1)), revision INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS desktop_text_attachments (
+          messageId TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+          name TEXT NOT NULL, content TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS desktop_episodes (
+          id TEXT PRIMARY KEY, characterId TEXT NOT NULL REFERENCES characters(id),
+          conversationId TEXT NOT NULL, messageId TEXT NOT NULL, revision INTEGER NOT NULL,
+          text TEXT NOT NULL, createdAtMs INTEGER NOT NULL, UNIQUE(characterId,messageId));
+        CREATE INDEX IF NOT EXISTS desktop_episodes_character ON desktop_episodes(characterId,createdAtMs DESC);
         CREATE TABLE IF NOT EXISTS desktop_memories (id TEXT PRIMARY KEY, characterId TEXT NOT NULL REFERENCES characters(id),
           text TEXT NOT NULL, updatedAtMs INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS desktop_memories_character ON desktop_memories(characterId,updatedAtMs DESC);`);
@@ -136,6 +144,37 @@ export class CompanionStore {
     this.db.prepare("INSERT INTO desktop_routes VALUES (?,?) ON CONFLICT(characterId) DO UPDATE SET settings=excluded.settings").run(id, settings);
   }
 
+  episodes(characterId:string):SavedEpisode[] {
+    const rows=this.db.prepare(`SELECT e.id,e.text,e.conversationId,e.messageId,e.revision,e.createdAtMs,
+      EXISTS(SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversationId
+        WHERE m.id=e.messageId AND m.conversationId=e.conversationId AND m.revision=e.revision
+        AND c.characterId=e.characterId
+        AND NOT EXISTS(SELECT 1 FROM desktop_hidden_message h WHERE h.id=m.id)) AS sourceCurrent
+      FROM desktop_episodes e WHERE e.characterId=? ORDER BY e.createdAtMs DESC,e.id`).all(characterId);
+    return rows.map(r=>({id:String(r.id),text:String(r.text),conversationId:String(r.conversationId),
+      messageId:String(r.messageId),revision:Number(r.revision),createdAtMs:Number(r.createdAtMs),sourceCurrent:r.sourceCurrent===1}));
+  }
+
+  saveEpisode(characterId:string,conversationId:string,messageId:string,revision:number,text:string):SavedEpisode {
+    return this.transaction(()=>{
+      const source=this.messageForRevision(characterId,conversationId,messageId,revision);
+      if(source.role!=="user")throw new StorageConflict("Only your own messages can be saved as episodes.");
+      const reviewed=text.trim();
+      if(!reviewed||reviewed.length>1000||!reviewed.isWellFormed())throw new StorageConflict("Enter a concrete episode, up to 1,000 characters.");
+      const count=this.db.prepare("SELECT count(*) AS n FROM desktop_episodes WHERE characterId=?").get(characterId);
+      if(Number(count?.n)>=100&&!this.db.prepare("SELECT id FROM desktop_episodes WHERE characterId=? AND messageId=?").get(characterId,messageId))
+        throw new StorageConflict("This character has 100 saved episodes. Remove one before saving another.");
+      const id=randomUUID(),createdAtMs=this.now();
+      this.db.prepare(`INSERT INTO desktop_episodes VALUES(?,?,?,?,?,?,?)
+        ON CONFLICT(characterId,messageId) DO UPDATE SET id=excluded.id,revision=excluded.revision,
+          text=excluded.text,createdAtMs=excluded.createdAtMs`).run(id,characterId,conversationId,messageId,revision,reviewed,createdAtMs);
+      return {id,text:reviewed,conversationId,messageId,revision,createdAtMs,sourceCurrent:true};
+    })();
+  }
+
+  deleteEpisode(characterId:string,id:string):void {
+    this.db.prepare("DELETE FROM desktop_episodes WHERE id=? AND characterId=?").run(id,characterId);
+  }
   memories(id: string): Array<{id:string;text:string}> {
     return this.db.prepare("SELECT id,text FROM desktop_memories WHERE characterId=? ORDER BY updatedAtMs DESC,id LIMIT 100")
       .all(id).map(row => ({id:String(row.id),text:String(row.text)}));
@@ -328,7 +367,7 @@ export class CompanionStore {
   accept(input: Submission): Acceptance & { duplicate: boolean } {
     return this.transaction(() => {
       this.assertScope(input.characterId, input.conversationId);
-      const digest = hash(JSON.stringify([input.characterId, input.conversationId, input.clientInputId, input.source, input.text]));
+      const digest = hash(JSON.stringify([input.characterId, input.conversationId, input.clientInputId, input.source, input.text,...(input.attachment?[input.attachment]:[])]));
       const receipt = this.db.prepare("SELECT digest, resultJson FROM command_receipts WHERE commandId = ?")
         .get(input.commandId) as { digest: string; resultJson: string } | undefined;
       if (receipt) {
@@ -347,6 +386,8 @@ export class CompanionStore {
       const insert = this.db.prepare("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)");
       insert.run(result.messageId, input.conversationId, result.turnId, ordinal + 1, "user", input.text, "complete", now);
       insert.run(result.assistantMessageId, input.conversationId, result.turnId, ordinal + 2, "assistant", "", "streaming", now);
+      if(input.attachment)this.db.prepare("INSERT INTO desktop_text_attachments VALUES (?,?,?)")
+        .run(result.messageId,input.attachment.name,input.attachment.content);
       this.db.prepare("INSERT INTO command_receipts VALUES (?, ?, ?)").run(input.commandId, digest, JSON.stringify(result));
       this.touch(input.conversationId, now);
       this.event(input.conversationId, "turn.accepted", result, now);
@@ -402,6 +443,12 @@ export class CompanionStore {
     return row as unknown as MessageView & { conversationId: string };
   }
 
+  attachment(turnId:string):TextAttachment|undefined {
+    const row=this.db.prepare(`SELECT a.name,a.content FROM desktop_text_attachments a JOIN messages m ON m.id=a.messageId
+      WHERE m.turnId=? AND m.role='user'`).get(turnId);
+    return row?{name:String(row.name),content:String(row.content)}:undefined;
+  }
+
   priorMessages(characterId:string,conversationId:string,currentMessageId:string):Array<{role:"user"|"assistant";text:string;partial:boolean}> {
     this.assertScope(characterId,conversationId);
     return (this.db.prepare(`SELECT role,text,status FROM messages
@@ -418,9 +465,11 @@ export class CompanionStore {
       throw new RangeError("Invalid history page");
     }
     return (this.db.prepare(`
-      SELECT id, turnId, role, text, revision, status, createdAtMs, ordinal FROM messages
+      SELECT id, turnId, role, text, revision, status, createdAtMs, ordinal,
+        (SELECT name FROM desktop_text_attachments a WHERE a.messageId=messages.id) AS attachmentName
+        FROM messages
       WHERE conversationId = ? AND ordinal < ? AND NOT EXISTS(SELECT 1 FROM desktop_hidden_message h WHERE h.id=messages.id) ORDER BY ordinal DESC LIMIT ?
-    `).all(conversationId, beforeOrdinal, limit) as unknown as Array<MessageView & { ordinal: number }>).reverse().map(row => ({ ...row }));
+    `).all(conversationId, beforeOrdinal, limit) as unknown as Array<MessageView & { ordinal: number }>).reverse().map(({attachmentName,...row}) => attachmentName?{...row,attachmentName}:row);
   }
 
   events(afterSeq = 0): Array<{ seq: number; kind: string; payload: string }> {

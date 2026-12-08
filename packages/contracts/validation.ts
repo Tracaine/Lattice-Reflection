@@ -21,6 +21,9 @@ const commandSchema = z.discriminatedUnion("kind", [
   command("input.submit", z.strictObject({
     text: text(16000).refine(value => value.trim().length > 0),
     clientInputId: id, source: z.enum(["desktop_text", "transcribed_voice"]),
+    attachment:z.strictObject({name:text(180).refine(s=>/^[^\p{Cc}\\/]+\.(txt|md|markdown)$/iu.test(s)),
+      content:text(24000).refine(s=>!!s.trim()&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(s)&&
+        new TextEncoder().encode(s).byteLength<=24000)}).optional(),
   })),
   command("input.revise", z.strictObject({messageId:id,expectedRevision:counter.min(1),text:text(16000).refine(v=>!!v.trim()).nullable()})),
   command("input.capture", z.strictObject({
@@ -119,7 +122,7 @@ const error = z.object({
 const status = z.enum(["streaming", "complete", "interrupted", "failed"]);
 const message = z.object({
   id, turnId: id, role: z.enum(["user", "assistant"]), text: text(32768),
-  revision: counter, status, createdAtMs: counter,
+  revision: counter, status, createdAtMs: counter, attachmentName:text(180).optional(),
 }).refine(value => value.role === "assistant" || value.text.length <= 16000);
 const snapshot = z.object({
   epoch, characterId: id.nullable(), avatarId: id.nullable(), conversationId: id.nullable(),
@@ -168,6 +171,7 @@ const eventSchema = z.discriminatedUnion("kind", [
     captureId: id, state: z.enum(["recording", "transcribing", "completed", "cancelled", "failed"]),
     transcript: text(16000).nullable(), error: error.nullable(),
   })),
+  event("episode.context", z.object({ids:z.array(id).max(3)})),
   event("memory.diagnostic", z.object({injectedCount:counter.max(1_000_000).nullable(), silentCount:counter.max(1_000_000).nullable(), historyCount:counter.max(1_000_000).nullable()})),
   event("system.problem", error),
   event("system.heartbeat", z.object({ monotonicMs: z.number().min(0) })),

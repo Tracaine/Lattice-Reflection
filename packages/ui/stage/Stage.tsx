@@ -150,7 +150,7 @@ export function Stage({avatar,face,desired,epoch,onReport,ref,transparent=false}
           const report = runtime.report();
           if(imported){
             const dt=lastFrame?Math.min(.05,Math.max(0,(time-lastFrame)/1000)):1/60;
-            importedMotion?.(time,dt,current.desired,report.actualActivity==="dance");
+            importedMotion?.(time,dt,current.desired,report.actualActivity==="dance",f.speaking?f.weight:0);
             const blink=Math.max(0,1-Math.abs(time%4300-3400)/85);
             imported.apply(face?.shape??"sil",face?.weight??0,preview.current.blink?1:blink,dt);
           }
@@ -165,6 +165,7 @@ export function Stage({avatar,face,desired,epoch,onReport,ref,transparent=false}
                 outcome.feature === "gaze" && !["auto", "camera"].includes(outcome.detail))
               ? {...outcome, result:"unsupported"} : outcome);
           }
+          surface.dataset.presence=f.speaking?"speaking":report.actualBase;
           surface.dataset.speaking=f.speaking?"true":"false";
           surface.dataset.activity=report.actualActivity;
           const signature = JSON.stringify(report);

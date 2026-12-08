@@ -53,7 +53,7 @@ function MessageEditor({original,regenerates,disabled,onSave,onCancel}:{
     <button type="button" onClick={onCancel}>Cancel edit</button>
   </form>;
 }
-const Transcript: ChatSkin["Transcript"] = ({messages,character,conversationId,canEdit,editing,onEdit,onCancel,onRevise}) => {
+const Transcript: ChatSkin["Transcript"] = ({messages,character,conversationId,canEdit,editing,onEdit,onCancel,onRevise,onRemember}) => {
   const containerRef=useRef<HTMLDivElement>(null);
   const userScrolled=useRef(false);
   useEffect(()=>{userScrolled.current=false;},[conversationId]);
@@ -72,10 +72,12 @@ const Transcript: ChatSkin["Transcript"] = ({messages,character,conversationId,c
       <div className={bubbles.body}>{body(message.text)}
         {message.status==="streaming"&&<span className={bubbles.streamingCursor} aria-label="Reply streaming"/>}
       </div>
+      {message.attachmentName&&<small>Attached: {message.attachmentName}</small>}
       {message.status==="interrupted"&&<small>Interrupted</small>}
       {message.status==="failed"&&<small>Failed</small>}
       {message.status!=="streaming"&&<div className={bubbles.actions}>
         <button type="button" disabled={!canEdit} onClick={()=>onEdit(message.id)}>Edit {message.role==="user"?"message":"reply"}</button>
+        {message.role==="user"&&<button type="button" disabled={!canEdit} onClick={()=>onRemember(message)}>Remember</button>}
         {message.role==="assistant"&&<button type="button" disabled={!canEdit} onClick={()=>onRevise(message,null)}>Regenerate reply</button>}
       </div>}
       </>}

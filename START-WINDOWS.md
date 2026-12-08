@@ -1,100 +1,50 @@
-# Lattice-Reflection: Windows preview
+# Lattice Reflection • Windows preview
 
-This is an unsigned portable preview for Windows 10/11 x64, not an installer.
-Keep the files together. The built-in demo needs no network, model, API key,
-microphone, or avatar file. Nothing is sent to a provider unless you configure one.
+1. Extract the entire Windows x64 ZIP to a new folder. Open
+   `Lattice-Reflection/Lattice-Reflection.exe`. This is an unsigned portable
+   build. Keep its files together; don't disable system protections if blocked.
+2. Drag the avatar out of the way. Right-click it for **Open Chat**, **Settings**,
+   **Dance**, **Mute**, **Stop**, and **Quit**. Closing chat leaves the avatar
+   and conversation running.
+3. Send a short message. The offline mock works immediately without keys or
+   internet. Its repeated line is a demo, not an AI model. **Enable voice** and
+   **Test Windows voice** check audio. For spoken real replies, also enable
+   **Speak replies with Windows voice (offline)** in Character settings.
 
-1. Extract the whole ZIP to a new folder. If your download contains a second ZIP,
-   extract that too. Open the Lattice-Reflection folder and double-click
-   Lattice-Reflection.exe. If Windows blocks the launch, report the exact message;
-   don't disable security protections.
-2. In Aster's chat, click **Enable voice**, type “Reflection playtest”, then hit
-   **Send**. The scripted reply should show up in pieces. Pip should visibly move
-   its mouth while the test voice plays. The same line is spoken for each reply in
-   offline mode. It's a fixture, not a real model.
-3. Send another line and hit **Stop** while Pip is talking. Sound and mouth movement
-   should stop, while the text already on screen stays.
-4. Choose **Rowan** under Character. Aster's chat should not be there. Send Rowan a
-   line and switch back to Aster. Aster's earlier lines should still be there.
-5. Close and reopen the app, then check that both chats are still there. Let me
-   know whether the mouth looked in sync and what happened on any failed step.
-   An error message or a screenshot is enough. No code or terminal needed.
+## Connect your usual model
 
-## Optional: offline motion test
+For LM Studio, load your model and start the server on this PC. In **Character
+settings**, choose **LM Studio** and enter the exact model ID from LM Studio.
+Use port 1234 unless your local server uses another; for a full URL save the
+shared LM Studio connection first. For an OpenAI-compatible service, save its
+API base under **Provider connections**, choose **Compatible endpoint**, and
+enter the exact model ID. Enter optional keys in the app's **Provider keys**
+panel, never in GitHub. OpenRouter Free is an explicit alternative; it requests
+only zero-priced routes and doesn't fall back to paid models. Dialogue,
+microphone transcription and speech are separately configured.
 
-Open **Activity diagnostics** beneath the avatar. Try **Channel connected**
-(first, it should stay idle), **Incoming message** (phone), **Reply processing**
-(typing), then **Reply sent** (phone, then idle). You can try **dance** during
-speech, and **Stop** clears the pose and voice. The activity readout reports
-what rendered. These controls do not send messages, generate replies, or
-call a provider. Pip supports the demonstration poses; imported rigs may not.
+## Memory, files and saved chat
 
-## Optional: OpenRouter Free for development
+- **New Conversation** keeps the earlier chat in the picker. Edit and
+  regenerate to replace the active tail; superseded text stays in **Previous
+  versions**. Permanent deletion is a separate confirmed action.
+- Click **Remember** on one of your own messages, review the concrete past
+  event and save. **Saved episodes** lets you edit, remove or inspect the
+  original message. Reflection can send relevant episodes to a direct model
+  in a later chat and shows the episodes sent with the latest reply. It does
+  not automatically infer moods or turn recollections into character
+  instructions. Editing/removing the source stops that episode from being
+  recalled until you approve an updated one. Authored reference notes are separate.
+- With a direct model, attach one UTF-8 text or Markdown file up to 24 KB to a
+  turn. Review its name before sending. Reflection keeps the file with that
+  message and sends it again only when regenerating that turn. A file is not a
+  memory or lorebook entry. Images/PDFs are not supported in this preview.
+- **Settings → Build and logs** shows the build ID and opens local diagnostics.
+  **Data backup** copies the local database; avatar files are separate. A hosted
+  model receives the prompt material you choose to use with it; the SQLite
+  files and provider keys are never written to diagnostics.
 
-In **Provider keys**, save your key under **OpenRouter dialogue**. Under
-**Character settings**, select **OpenRouter Free (development)** and save.
-No model ID is needed. Send a short, non-private message. The free router can
-select a different model per turn, so it is useful for integration smoke checks,
-not for repeatable character or quality comparisons.
-
-This is an explicit hosted choice, not the default. It sends recent context
-and any matching reviewed notes to OpenRouter. The preset pins
-`openrouter/free` and requests zero-priced prompt, completion, and per-request
-routing. Reflection will not retry with a paid model. If free capacity is
-unavailable, wait or explicitly switch to LM Studio or the offline mock.
-Keep independent OpenAI speech off if you want this test to use no paid APIs.
-
-For a one-request developer smoke test with a key already in the environment,
-run `node tools/smoke-openrouter-free.mjs` from the project folder with Node 24.
-It sends only a fixed synthetic prompt, never a local conversation or notes.
-
-## Optional: real text via LM Studio
-
-In LM Studio, load a chat model and start its local server on this Windows PC.
-In Reflection open **Character settings**, select LM Studio, enter the exact model
-ID shown by LM Studio and its local port (usually 1234), then save. The desktop
-app connects to loopback only. Enable Buffered response if your local model
-doesn't provide a usable streaming response. This replaces the scripted text,
-not the voice. Real dialogue stays silent unless separately configured for speech.
-
-## Optional: hosted providers
-
-1. In **Provider keys**, select the intended provider and enter that key in the
-   app. Use a separate entry under **OpenAI speech and transcription** if you
-   plan to enable voice; there is no automatic reuse of the dialogue key.
-   Never paste keys into chat or GitHub. Saving a key does not make a request.
-2. In **Character settings**, select a dialogue provider and exact model ID
-   and save. To use OpenAI speech, enable it separately, choose a voice, and
-   click **Enable voice** on the stage. Speech is generated and may incur API charges.
-3. For microphone input, hold **Hold to talk** (Space also works when focused)
-   and release to transcribe. You can also use **Start recording** / **Stop recording**.
-   The result is an editable draft; click **Send** when you're ready.
-   **Cancel microphone** discards an in-progress capture or transcription.
-
-The chosen dialogue provider receives the current message, recent turns and
-matching notes. OpenAI speech receives text for synthesis or microphone audio
-you explicitly record and release. The offline preview is still the default.
-
-Keys saved in the app are encrypted for the current Windows account and kept
-out of chat backups. You can remove them in **Provider keys**. Developers can
-still supply OPENAI_API_KEY, OPENROUTER_API_KEY, LM_STUDIO_API_KEY or
-OPENAI_SPEECH_API_KEY in the app's launch environment; a saved key takes
-precedence over the corresponding variable.
-
-## Build from source (for developers)
-
-Use Node.js 24 and the pnpm version pinned in package.json. In the project root:
-
-    pnpm install --frozen-lockfile
-    pnpm typecheck
-    pnpm check:boundaries
-    pnpm test
-    pnpm build:test
-    pnpm --filter @open-companion/desktop start
-
-To package on Windows x64, run `node tools/package-windows.mjs` after the build.
-To test the development executable, close any other copy of the app and run
-`pnpm --filter @open-companion/desktop e2e`. The tests use temporary profiles.
-This portable preview keeps its live data in Lattice-Reflection-Preview under
-your Windows application-data folder, separate from earlier development builds. The in-app database backup saves chats, profiles
-and notes, not imported avatar files. Keep copies of your original VRM assets.
+No old Sanctuary frontend or backend is needed for the standalone app. The
+optional Sanctuary route uses the existing external service for one explicitly
+bound companion and its separate memories. Live qualification of that bridge
+is independent of the standalone build.

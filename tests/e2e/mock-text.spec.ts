@@ -830,3 +830,89 @@ test("Sanctuary SSE uses edited broker history and stops one speech stream",asyn
     await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
   }
 });
+
+test("standalone chat recalls a reviewed episode and keeps a text attachment through regeneration",async()=>{
+  test.setTimeout(60000);
+  const {createServer}=await import("node:http");
+  const sent:Array<{role:string;content:string}[]>=[];
+  const server=createServer(async(req,res)=>{
+    if(req.url!=="/v1/chat/completions"){res.writeHead(404).end();return;}
+    const parts:Buffer[]=[];
+    for await(const chunk of req)parts.push(Buffer.from(chunk));
+    const input=JSON.parse(Buffer.concat(parts).toString()).messages as {role:string;content:string}[];
+    sent.push(input);
+    const system=input.find(m=>m.role==="system")?.content??"";
+    const latest=input.at(-1)?.content??"";
+    const answer=latest.includes("Invoice total: 42")?"The invoice total is 42.":
+      system.includes("blue shed")?"The telescope is in the blue shed.":"Noted.";
+    res.writeHead(200,{"Content-Type":"text/event-stream"}).end(
+      "data: "+JSON.stringify({choices:[{delta:{content:answer},finish_reason:"stop"}]})+"\n\ndata: [DONE]\n\n");
+  });
+  await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+  const address=server.address();
+  if(!address||typeof address==="string")throw Error("No direct provider fixture endpoint");
+  const dir=await mkdtemp(join(tmpdir(),"reflection-standalone-"));
+  const launch=()=>electron.launch({
+    executablePath:process.env.REFLECTION_TEST_ELECTRON??requireDesktop("electron") as string,
+    args:args.filter(arg=>arg!=="--combined-preview"),timeout:10000,
+    env:{...Object.fromEntries(Object.entries(process.env).filter((e):e is [string,string]=>e[1]!==undefined)),
+      OPEN_COMPANION_TEST_DATA:dir,LM_STUDIO_API_KEY:""},
+  });
+  let app=await launch();
+  try{
+    const openChat=async()=>{
+      const avatar=await app.firstWindow(), opened=app.waitForEvent("window");
+      await avatar.evaluate(()=>window.companionHost.hostAction("chat"));
+      return opened;
+    };
+    let chat=await openChat();
+    await chat.getByRole("button",{name:"Settings",exact:true}).click();
+    await chat.getByRole("combobox",{name:"Dialogue provider"}).selectOption("lmstudio");
+    await chat.getByLabel("Exact model ID").fill("standalone-fixture");
+    await chat.getByLabel("LM Studio port").fill(String(address.port));
+    await chat.getByRole("button",{name:"Save character settings"}).click();
+    await expect(chat.getByText("lmstudio · standalone-fixture",{exact:true})).toBeVisible();
+    await chat.getByText("Build and logs",{exact:true}).click();
+    await expect(chat.getByRole("button",{name:"Open Logs",exact:true})).toBeVisible();
+    await chat.getByRole("button",{name:"Close settings"}).click();
+    const submit=async(message:string)=>{
+      const input=chat.getByRole("textbox",{name:"Message",exact:true});
+      await input.fill(message);await input.press("Enter");
+    };
+    const answer=(text:string)=>chat.locator('[data-role="assistant"][data-status="complete"]').filter({hasText:text});
+    await submit("On Monday I left the telescope in the blue shed.");
+    await expect(answer("Noted.")).toBeVisible();
+    await chat.getByRole("button",{name:"Remember",exact:true}).click();
+    await chat.getByLabel("Concrete episode").fill("On Monday, I left the telescope in the blue shed.");
+    await chat.getByRole("button",{name:"Save episode",exact:true}).click();
+    await expect(chat.getByLabel("Concrete episode")).toHaveCount(0);
+    await chat.getByRole("button",{name:"Close settings"}).click();
+    await chat.getByRole("button",{name:"New Conversation",exact:true}).click();
+    await expect(answer("Noted.")).toHaveCount(0);
+    await submit("Where is the telescope?");
+    await expect(answer("The telescope is in the blue shed.")).toBeVisible();
+    await expect(chat.getByText("Episode context sent with the latest reply",{exact:true})).toBeVisible();
+    expect(sent[1]?.filter(m=>m.role==="user").map(m=>m.content)).toEqual(["Where is the telescope?"]);
+    await chat.getByLabel("Attach text or Markdown").setInputFiles({
+      name:"invoice.txt",mimeType:"text/plain",buffer:Buffer.from("Invoice total: 42"),
+    });
+    await expect(chat.getByText("invoice.txt",{exact:true})).toBeVisible();
+    await submit("What is the total?");
+    await expect(answer("The invoice total is 42.")).toBeVisible();
+    await expect(chat.getByText("Attached: invoice.txt",{exact:true})).toBeVisible();
+    expect(sent[2]?.at(-1)?.content).toContain("Invoice total: 42");
+    await app.close();app=await launch();chat=await openChat();
+    await expect(chat.getByText("Attached: invoice.txt",{exact:true})).toBeVisible();
+    expect(sent).toHaveLength(3);
+    await answer("The invoice total is 42.").getByRole("button",{name:"Regenerate reply",exact:true}).click();
+    await expect.poll(()=>sent.length).toBe(4);
+    await expect(answer("The invoice total is 42.")).toBeVisible();
+    expect(sent[3]?.at(-1)?.content).toBe(sent[2]?.at(-1)?.content);
+    expect(await readFile(join(dir,"preview-diagnostics.jsonl"),"utf8")).not.toMatch(/blue shed|invoice\.txt|Invoice total/);
+  }finally{
+    await app.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+    await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  }
+});

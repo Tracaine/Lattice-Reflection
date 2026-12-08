@@ -16,6 +16,11 @@ export interface PublicError {
   retryable: boolean; // Means an explicit new attempt may help, not auto-retry permission.
   diagnosticId: Id;
 }
+export type SavedEpisode = {
+  id:Id; text:string; conversationId:Id; messageId:Id; revision:number;
+  createdAtMs:number; sourceCurrent:boolean;
+};
+export type TextAttachment = {name:string;content:string};
 export interface MessageView {
   id: Id;
   turnId: Id;
@@ -24,6 +29,7 @@ export interface MessageView {
   revision: number;
   status: MessageStatus;
   createdAtMs: number;
+  attachmentName?:string | undefined;
 }
 export interface Scope {
   characterId: Id;

@@ -57,7 +57,7 @@ export function createImportedMotion(vrm: VRM) {
     clip: "step-touch-disco", durationSeconds: 4,
   }));
 
-  return (time: number, dt: number, desired: DesiredVisual | null, dance: boolean) => {
+  return (time: number, dt: number, desired: DesiredVisual | null, dance: boolean, speechWeight=0) => {
     const reduced = desired?.reducedMotion ?? false;
     const active = dance && !reduced;
     const step = Math.min(.05, Math.max(0, dt));
@@ -73,9 +73,10 @@ export function createImportedMotion(vrm: VRM) {
     const clip = sampleDance(elapsed);
     const breathe = reduced ? 0 : Math.sin(time / 950);
     const sway = reduced ? 0 : Math.sin(time / 2100);
+    const beat=reduced?0:Math.max(0,Math.min(1,speechWeight));
     const idle: Partial<Record<VRMHumanBoneName, Rotation>> = {
-      spine: [.012 * breathe, 0, .008 * sway],
-      head: [(desired?.base === "thinking" ? .07 : desired?.base === "listening" ? -.06 : 0) + .012 * breathe, .018 * sway, 0],
+      spine: [.012 * breathe-.018*beat, 0, .008 * sway],
+      head: [(desired?.base === "thinking" ? .07 : desired?.base === "listening" ? -.06 : 0) + .012 * breathe-.025*beat, .018 * sway, 0],
       leftUpperArm: [-.035, 0, leftDrop * axis], rightUpperArm: [-.035, 0, rightDrop * axis],
       leftLowerArm: [0, -.12, 0], rightLowerArm: [0, .12, 0],
     };

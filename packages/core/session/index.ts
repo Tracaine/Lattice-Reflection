@@ -7,6 +7,7 @@ import { matchesActiveScope, parseCommand, parseVisualRendererReport } from "../
 import { CompanionStore } from "../../storage";
 import { builtinMock } from "../../session-backends/builtin";
 
+import { recallEpisodes } from "../memory";
 import { Director } from "../director";
 import { mockChannel } from "../../channels/mock";
 
@@ -199,6 +200,13 @@ export class MockSession {
       const backend = picked?.backend ?? builtinMock(this.binding);
       const selection = picked?.selection ?? this.binding;
       const capabilities = backend.capabilities();
+      const selectedMessage=command.kind==="input.revise"
+        ? this.store.messageForRevision(characterId,conversationId,command.body.messageId,command.body.expectedRevision) : null;
+      const attachment=command.kind==="input.submit"?command.body.attachment:
+        selectedMessage?this.store.attachment(selectedMessage.turnId):undefined;
+      if(attachment&&!capabilities.textAttachments&&(command.kind==="input.submit"||command.body.text===null||selectedMessage?.role==="user")){
+        return reject("unsupported_capability","Text files need a direct model connection. This route does not send attached files.");
+      }
       const memories = capabilities.contextOwner==="companion" ? this.store.memories(characterId) : [];
       // Rank reviewed notes lexically; an empty match deliberately sends no memories.
       const tokens = new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
@@ -245,14 +253,16 @@ export class MockSession {
       }
       const history=capabilities.contextOwner==="companion"
         ? this.store.history(characterId,conversationId,Math.min(100,(picked?.historyMessages??20)+2)) : [];
+      const episodes=capabilities.contextOwner==="companion"
+        ? recallEpisodes(text,this.store.episodes(characterId).filter(e=>e.messageId!==messageId)) : [];
       let offset = 0;
       let outcome: "completed" | "failed" | "cancelled" = "failed";
       let finishKind: "completed" | "limited" | "filtered" = "completed";
       for await (const event of backend.runTurn({
         scope: { characterId, conversationId, channelId, turnId },
-        input: { messageId, text },
+        input: { messageId, text, ...(attachment?{attachment}:{}) },
         ...(capabilities.contextOwner==="external" ? {history:this.store.priorMessages(characterId,conversationId,messageId)} : {}),
-        context: capabilities.contextOwner==="external" ? null : { instructions: profile.instructions, memories: relevant, history: history
+        context: capabilities.contextOwner==="external" ? null : { instructions: profile.instructions, memories: [...relevant,...episodes.map(({id,text})=>({id,text,kind:"episode" as const}))], history: history
           .filter(message => message.turnId !== turnId)
           .map(message => ({ role: message.role, text: message.text, partial: message.status !== "complete" })) },
       }, controller.signal)) {
@@ -265,6 +275,10 @@ export class MockSession {
           }, turnId);
           revision = updated.revision;
           offset = updated.text.length;
+        }
+        if(event.kind==="response.started"&&event.episodeIds?.length){
+          const ids=episodes.filter(episode=>event.episodeIds!.includes(episode.id)).map(episode=>episode.id);
+          if(ids.length)this.emit("episode.context",{ids},turnId);
         }
         if(event.kind==="memory.diagnostic"){
           const {kind:_,...counts}=event;

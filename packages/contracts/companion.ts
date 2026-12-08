@@ -1,5 +1,5 @@
 /** INT-001. Companion-facing protocol. Must never import inference.ts. */
-import type { Id, MessageView, MessageStatus, PublicError } from "./common";
+import type { Id, MessageView, MessageStatus, PublicError, TextAttachment } from "./common";
 import type { DesiredVisual, VisualReport, AvatarCapabilities, SpeechStart, SpeechTiming, PlaybackReport } from "./avatar-speech";
 
 export interface CommandScope {
@@ -9,7 +9,7 @@ export interface CommandScope {
 }
 export interface CommandBodies {
   "sync.request": { lastEventSeq: number | null };
-  "input.submit": { text: string; clientInputId: Id; source: "desktop_text" | "transcribed_voice" };
+  "input.submit": { text: string; clientInputId: Id; source: "desktop_text" | "transcribed_voice"; attachment?: TextAttachment|undefined };
   "input.revise": { messageId: Id; expectedRevision: number; text: string | null };
   "input.capture": { captureId: Id; action: "start" | "finish" | "cancel"; totalSamples: number | null };
   "turn.interrupt": { reason: "stop_button" | "barge_in" | "new_input" };
@@ -54,6 +54,7 @@ export interface EventBodies {
   "visual.desired": DesiredVisual;
   "character.ready": { characterId: Id; avatarId: Id; capabilities: AvatarCapabilities };
   "capture.status": { captureId: Id; state: "recording" | "transcribing" | "completed" | "cancelled" | "failed"; transcript: string | null; error: PublicError | null };
+  "episode.context": { ids: Id[] };
   "memory.diagnostic": { injectedCount: number | null; silentCount: number | null; historyCount: number | null };
   "system.problem": PublicError;
   "system.heartbeat": { monotonicMs: number };

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, Menu, MessageChannelMain, net, protocol, safeStorage, screen, session, utilityProcess } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, Menu, MessageChannelMain, net, protocol, safeStorage, screen, session, shell, utilityProcess } from "electron";
 import { copyFileSync, appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, renameSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
@@ -64,6 +64,12 @@ else void app.whenReady().then(() => {
   const fromAvatar = (event:Sender) => from(event,window,avatarPage);
   const fromChat = (event:Sender) => from(event,chat,"/chat.html");
   const owner = (event:Sender) => fromAvatar(event)||fromChat(event);
+  ipcMain.handle("companion:build-info",event=>owner(event)?process.env.REFLECTION_BUILD_ID??"local build":null);
+  ipcMain.handle("companion:open-logs",event=>{
+    if(!owner(event))return false;
+    shell.showItemInFolder(logPath);
+    return true;
+  });
   const showChat = (settings=false) => {
     if (combined) { window.show(); return; }
     if (chat && !chat.isDestroyed()) {
@@ -294,6 +300,7 @@ else void app.whenReady().then(() => {
       {label:"Settings",click:()=>showChat(true)},
       {type:"separator"},
       {label:voiceEnabled?"Mute":"Unmute",click:()=>sendAvatar("voice.toggle")},
+      {label:"Dance",click:()=>sendAvatar("visual.dance")},
       {label:"Stop",click:()=>sendAvatar("stop")},
       {label:microphone.recording?"Finish recording":"Start microphone",click:()=>sendAvatar(microphone.recording?"mic.finish":"mic.start")},
       {label:"Cancel microphone",click:()=>sendAvatar("mic.cancel")},

@@ -1,9 +1,10 @@
 /** INT-008/009. Session backend/channel ports, separate from raw model providers. */
-import type { Id, Scope, ChannelKind, PublicError } from "./common";
+import type { Id, Scope, ChannelKind, PublicError, TextAttachment } from "./common";
 import type { ExpressionName, Activity, SpeechProviderEvent } from "./avatar-speech";
 
 export interface BackendCapabilities {
   text: boolean;
+  textAttachments?: boolean;
   audio: "none" | "pcm24_mono";
   visualSuggestions: boolean;
   cancellation: "best_effort" | "acknowledged";
@@ -22,14 +23,14 @@ export interface BackendConnection {
 export type BackendHistory = Array<{ role: "user" | "assistant"; text: string; partial: boolean }>;
 export interface BackendTurnRequest {
   scope: Scope;
-  input: { messageId: Id; text: string };
-  context: null | { instructions: string; memories: Array<{ id: Id; text: string }>; history: BackendHistory };
+  input: { messageId: Id; text: string; attachment?:TextAttachment };
+  context: null | { instructions: string; memories: Array<{ id: Id; text: string; kind?: "episode" | "lore" }>; history: BackendHistory };
   /** Canonical, unexpanded prior history for external orchestration. */
   history?: BackendHistory;
   // context=null when contextOwner=external. No provider credentials or renderer epochs here.
 }
 export type BackendEvent =
-  | { kind: "response.started"; externalResponseId: string | null }
+  | { kind: "response.started"; externalResponseId: string | null; episodeIds?: Id[] }
   | { kind: "text.delta"; index: number; text: string }
   | { kind: "memory.diagnostic"; injectedCount: number | null; silentCount: number | null; historyCount: number | null }
   | { kind: "audio"; event: SpeechProviderEvent }

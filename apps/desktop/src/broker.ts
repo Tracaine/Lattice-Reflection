@@ -69,6 +69,9 @@ const op = z.discriminatedUnion("op", [
   z.strictObject({op:z.literal("conversation.delete"), conversationId:id, confirm:z.literal(true)}),
   z.strictObject({op:z.literal("conversation.versions"), conversationId:id, before:z.number().int().positive()}),
   z.strictObject({op:z.literal("profile"), characterId:id, expectedRevision:z.number().int().positive(), name:z.string().trim().min(1).max(80), biography:z.string().max(6000), instructions:z.string().max(12000), settings:routeSchema}),
+  z.strictObject({op:z.literal("episode.put"),characterId:id,conversationId:id,messageId:id,revision:z.number().int().positive(),text:z.string().trim().min(1).max(1000)}),
+  z.strictObject({op:z.literal("episode.source"),characterId:id,id:id}),
+  z.strictObject({op:z.literal("episode.delete"),characterId:id,id:id}),
   z.strictObject({op:z.literal("memory.put"), id:id, text:z.string().trim().min(1).max(2000)}),
   z.strictObject({op:z.literal("memory.delete"), id:id}),
   z.strictObject({op:z.literal("history"), query:z.string().max(200), before:z.number().int().positive()}),
@@ -160,7 +163,8 @@ const mediaCancel = () => { media?.controller.abort(); media = null; };
 const management = () => {
   const selected = session.selected;
   broadcast({ type:"desktop.state", profiles: store.listProfiles(),connections:store.listConnections(),sanctuary:store.sanctuary(),
-    settings:routeFor(selected), memories:store.memories(selected), selected,
+    settings:routeFor(selected), memories:store.memories(selected),
+    episodes:store.episodes(selected).slice(0,100), selected,
     conversationId:session.conversationId,conversations:store.listConversations(selected) });
 };
 const manage = async (value:unknown, post:(value:unknown)=>void, surface:string, port:ClientPort) => {
@@ -266,6 +270,26 @@ const manage = async (value:unknown, post:(value:unknown)=>void, surface:string,
       if (!(error instanceof StorageConflict)) throw error;
       post({type:"desktop.profile.conflict",message:error.message}); return;
     }
+  }
+  if(cmd.op==="episode.source"){
+    if(cmd.characterId!==current.characterId)return;
+    const entry=store.episodes(current.characterId).find(row=>row.id===cmd.id&&row.sourceCurrent);
+    if(!entry){post({type:"desktop.error",message:"This source was edited or removed."});return;}
+    const row=store.messageForRevision(current.characterId,entry.conversationId,entry.messageId,entry.revision);
+    post({type:"desktop.episode.source",characterId:current.characterId,id:entry.id,text:row.text});
+    return;
+  }
+  if(cmd.op==="episode.put"||cmd.op==="episode.delete"){
+    if(cmd.characterId!==current.characterId)return;
+    if(cmd.op==="episode.put"&&cmd.conversationId!==current.conversationId&&
+      !store.episodes(current.characterId).some(episode=>episode.conversationId===cmd.conversationId&&episode.messageId===cmd.messageId&&episode.revision===cmd.revision&&episode.sourceCurrent))return;
+    try{
+      if(cmd.op==="episode.put")store.saveEpisode(current.characterId,cmd.conversationId,cmd.messageId,cmd.revision,cmd.text);
+      else store.deleteEpisode(current.characterId,cmd.id);
+      post({type:"desktop.episode.saved",message:cmd.op==="episode.put"?"Episode saved.":"Episode removed."});
+      management();
+    }catch(error){post({type:"desktop.error",message:error instanceof StorageConflict?error.message:"Could not change the saved episode."});}
+    return;
   }
   if (cmd.op === "memory.put") store.putMemory(current.characterId,cmd.id,cmd.text);
   if (cmd.op === "memory.delete") store.deleteMemory(current.characterId,cmd.id);

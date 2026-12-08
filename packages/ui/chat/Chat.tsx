@@ -12,7 +12,9 @@ import { Stage, type StageHandle } from "../stage/Stage";
 import { AudioDiagnostic } from "../stage/AudioDiagnostic";
 
 type Settings = {kind:"mock"|"openai"|"openrouter"|"lmstudio";model:string;port:number;buffered:boolean;speech:boolean;localVoice?:boolean;voice:string};
-type DesktopState = {type:"desktop.state";profiles:CharacterProfile[];selected:string;settings:Settings;memories:Array<{id:string;text:string}>};
+type SavedConversation = {id:string;title:string;archived:boolean};
+type ArchivedMessage = {cursor:number;editId:string;messageId:string;role:"user"|"assistant";text:string;revision:number;archivedAtMs:number};
+type DesktopState = {conversationId:string;conversations:SavedConversation[];type:"desktop.state";profiles:CharacterProfile[];selected:string;settings:Settings;memories:Array<{id:string;text:string}>};
 type Wire = { port: MessagePort; welcome: Welcome; snapshot: Snapshot };
 type AvatarResult = {bytes?:ArrayBuffer|null;error?:string;cancelled?:boolean;token?:string};
 declare global {
@@ -60,14 +62,24 @@ function DialogueFields({settings}:{settings:Settings}) {
 // The renderer skins receive props, not a second session, provider, or storage layer.
 export type ChatSkin = {
   Layout:ComponentType<{header:ReactNode;transcript:ReactNode;composer:ReactNode;settings:ReactNode;
-    settingsOpen:boolean;onToggleSettings:()=>void;problem:string}>;
-  Transcript:ComponentType<{messages:readonly MessageView[];character:string;conversationId:string|null}>;
+    settingsOpen:boolean;onToggleSettings:()=>void;problem:string;conversationControls:ReactNode}>;
+  Transcript:ComponentType<{messages:readonly MessageView[];character:string;conversationId:string|null;
+    canEdit:boolean;editing:string|null;onEdit:(id:string)=>void;onCancel:()=>void;
+    onRevise:(message:MessageView,text:string|null)=>void}>;
   Composer:ComponentType<{value:string;onChange:(value:string)=>void;onSend:()=>void;disabled:boolean;
     sendDisabled:boolean;inputRef:RefObject<HTMLTextAreaElement|null>;children?:ReactNode}>;
 };
 export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"chat";skin?:ChatSkin} = {}) {
   const presentation = surface !== "chat";
   const desktopAvatar = surface === "avatar";
+  const [conversationQuery,setConversationQuery]=useState("");
+  const searchTerm=useRef("");
+  const [matches,setMatches]=useState<SavedConversation[]|null>(null);
+  const [versions,setVersions]=useState<ArchivedMessage[]|null>(null);
+  const [versionNext,setVersionNext]=useState<number|null>(null);
+  const [confirmDelete,setConfirmDelete]=useState(false);
+  const [editing,setEditing]=useState<string|null>(null);
+  const revisionCommandId=useRef<string|null>(null);
   const [settingsOpen,setSettingsOpen]=useState(()=>location.search==="?settings=1");
   const settingsPanel=useRef<HTMLDetailsElement|null>(null);
   const hostAction=useRef<(action:string)=>void>(()=>{});
@@ -119,6 +131,7 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
     const w=wire.current;if(!w)return;
     const commandId = crypto.randomUUID();
     if(kind==="input.submit")inputCommandId.current=commandId;
+    if(kind==="input.revise")revisionCommandId.current=commandId;
     w.port.postMessage({
       protocol:"companion", version:1, sessionId:w.welcome.sessionId, commandId, kind, body,
       scope:{characterId:w.snapshot.characterId,conversationId:w.snapshot.conversationId,expectedEpoch:w.snapshot.epoch},
@@ -151,12 +164,27 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
       if(data.type==="desktop.state"){
         if(stateRef.current?.selected!==data.selected){
           if(presentation)stopVoice();
-          capture.current?.stop(false);dictation.current=null;if (presentation) void asset(data.selected);setHistory(null);setBefore(null);setMemory("");setEditMemory(null);
+          if(presentation)void asset(data.selected);
+          searchTerm.current="";setConversationQuery("");setMatches(null);setMemory("");setEditMemory(null);
+        }
+        if(stateRef.current?.conversationId!==data.conversationId){
+          capture.current?.stop(false);dictation.current=null;setDraft("");setHistory(null);setBefore(null);
+          setEditing(null);setVersions(null);setVersionNext(null);setConfirmDelete(false);
         }
         stateRef.current=data;setState(data);return true;
       }
       if(data.type==="desktop.profile.conflict"){setProfileConflict(data.message);return true;}
       if(data.type==="desktop.error"){setProblem(data.message);return true;}
+      if(data.type==="desktop.conversations"){
+        if(data.characterId===stateRef.current?.selected&&data.query===searchTerm.current)setMatches(data.matches);
+        return true;
+      }
+      if(data.type==="desktop.versions"){
+        if(data.conversationId===stateRef.current?.conversationId){
+          setVersions(data.rows);setVersionNext(data.next);
+        }
+        return true;
+      }
       if(data.type==="desktop.history"){setHistory(data.hits);setBefore(data.next);return true;}
       if(data.type==="desktop.pcm"){
         const current=request.current;
@@ -193,6 +221,11 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
         inputCommandId.current=null;
         if(event.body.status==="accepted")setDraft("");
         else {setPending(false);setProblem(event.body.error?.message??"Input rejected.");}
+      }
+      if(event.kind==="command.result"&&event.body.commandId===revisionCommandId.current){
+        revisionCommandId.current=null;
+        if(event.body.status==="accepted"){setEditing(null);setHistory(null);setVersions(null);setVersionNext(null);}
+        else {setPending(false);setProblem(event.body.error?.message??"Could not revise this message.");}
       }
       if(event.kind==="turn.started"){
         const {userMessage,assistantMessageId,turnId}=event.body;
@@ -544,13 +577,63 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
         </details>}
       </>;
   const sendDisabled = !ready||pending||recording||!draft.trim();
+  const canEdit=ready&&!pending&&!recording;
+  const revise=(message:MessageView,text:string|null)=>{
+    if(!canEdit||(text!==null&&(!text.trim()||!text.isWellFormed())))return;
+    setProblem("");setPending(true);
+    command("input.revise",{messageId:message.id,expectedRevision:message.revision,text});
+  };
+  const conversationAction=(op:"conversation.new"|"conversation.select"|"conversation.delete",targetId?:string)=>{
+    if(!state||!canEdit)return;
+    setProblem("");setConfirmDelete(false);
+    manage({op,conversationId:state.conversationId,...(op==="conversation.select"?{targetId}:op==="conversation.delete"?{confirm:true}:{})});
+  };
+  const loadVersions=(before=Number.MAX_SAFE_INTEGER)=>{
+    if(state)manage({op:"conversation.versions",conversationId:state.conversationId,before});
+  };
+  const saved=matches??state?.conversations??[];
+  const currentConversation=state?.conversations.find(item=>item.id===state.conversationId);
+  const conversationControls=state&&<>
+    <div className="row">
+      <button type="button" disabled={!canEdit} onClick={()=>conversationAction("conversation.new")}>New Conversation</button>
+      <select aria-label="Saved conversations" value={state.conversationId} disabled={!canEdit}
+        onChange={e=>conversationAction("conversation.select",e.currentTarget.value)}>
+        {!saved.some(item=>item.id===state.conversationId)&&<option value={state.conversationId}>{currentConversation?.title??"Current conversation"}</option>}
+        {saved.map(item=><option key={item.id} value={item.id}>{item.title}{item.archived?" (archived)":""}</option>)}
+      </select>
+      <input aria-label="Search saved conversations" placeholder="Search saved chats" value={conversationQuery}
+        maxLength={200} onChange={e=>{
+          const value=e.target.value;setConversationQuery(value);searchTerm.current=value.trim();
+          if(!searchTerm.current){setMatches(null);return;}
+          manage({op:"conversations.search",characterId:state.selected,query:searchTerm.current});
+        }}/>
+    </div>
+    {matches?.length===0&&<small>No matching saved chats.</small>}
+    <details>
+      <summary>Conversation options</summary>
+      <button type="button" onClick={()=>loadVersions()}>Previous versions</button>
+      {!confirmDelete?<button type="button" disabled={!canEdit} onClick={()=>setConfirmDelete(true)}>Delete conversation…</button>:
+        <div role="group" aria-label="Confirm permanent deletion">
+          <p>Permanently delete this conversation, including its previous versions? Character settings and long-term memory stay.</p>
+          <button type="button" onClick={()=>setConfirmDelete(false)}>Cancel</button>
+          <button type="button" disabled={!canEdit} onClick={()=>conversationAction("conversation.delete")}>Delete permanently</button>
+        </div>}
+      {versions&&<div className="archived-versions" aria-label="Archived revisions">
+        {versions.length===0?<p>No previous versions on this page.</p>:versions.map(row=>
+          <article key={row.cursor}><strong>{row.role==="user"?"You":selected?.name??"Companion"} · archived version {row.revision}</strong>
+            <p>{row.text}</p></article>)}
+        {versionNext!==null&&<button type="button" onClick={()=>loadVersions(versionNext)}>Older archived messages</button>}
+      </div>}
+    </details>
+  </>;
   if(skin&&surface==="chat"){
     const {Layout,Transcript,Composer}=skin;
     return <Layout header={header} transcript={<Transcript messages={messages}
-      character={selected?.name??"Companion"} conversationId={wire.current?.snapshot.conversationId??null}/>}
+      character={selected?.name??"Companion"} conversationId={wire.current?.snapshot.conversationId??null}
+      canEdit={canEdit} editing={editing} onEdit={setEditing} onCancel={()=>setEditing(null)} onRevise={revise}/>}
       composer={<Composer value={draft} onChange={setDraft} onSend={send} disabled={pending}
         sendDisabled={sendDisabled} inputRef={draftRef}>{voiceControls}{mic&&<div className="row">{mic}</div>}</Composer>}
-      settings={settings} settingsOpen={settingsOpen} onToggleSettings={()=>setSettingsOpen(open=>!open)} problem={problem}/>;
+      settings={settings} conversationControls={conversationControls} settingsOpen={settingsOpen} onToggleSettings={()=>setSettingsOpen(open=>!open)} problem={problem}/>;
   }
   return <div className={presentation?"desktop-layout":"desktop-layout desktop-chat"}>
     {presentation&&avatarView}

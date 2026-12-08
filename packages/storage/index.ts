@@ -2,7 +2,7 @@ import { DatabaseSync, backup } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import type { JsonValue, MessageView } from "../contracts/common";
 import type { CharacterProfile } from "../contracts/management";
-import { initialMigration } from "./migration";
+import { initialMigration, conversationHistoryMigration } from "./migration";
 
 type FailurePoint = "migration" | "accept" | "checkpoint";
 type Options = { now?: () => number; beforeCommit?: (point: FailurePoint) => void };
@@ -10,6 +10,8 @@ type Submission = {
   characterId: string; conversationId: string; commandId: string; clientInputId: string;
   source: "desktop_text" | "transcribed_voice"; text: string; frozenContext: JsonValue;
 };
+type HistoryRow = MessageView & { ordinal:number };
+export type ConversationEntry = {id:string;title:string;archived:boolean};
 type Acceptance = { turnId: string; messageId: string; assistantMessageId: string };
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -96,28 +98,149 @@ export class CompanionStore {
   searchHistory(characterId: string, conversationId: string, query: string, before: number): Array<MessageView & {ordinal:number}> {
     this.assertScope(characterId, conversationId);
     return (this.db.prepare(`SELECT id,turnId,role,text,revision,status,createdAtMs,ordinal FROM messages
-      WHERE conversationId=? AND ordinal<? AND (?='' OR instr(lower(text),lower(?))>0)
+      WHERE conversationId=? AND ordinal<? AND NOT EXISTS(SELECT 1 FROM desktop_hidden_message h WHERE h.id=messages.id) AND (?='' OR instr(lower(text),lower(?))>0)
       ORDER BY ordinal DESC LIMIT 50`).all(conversationId,before,query,query) as unknown as Array<MessageView & {ordinal:number}>).reverse().map(row=>({...row}));
   }
 
   private migrate(): void {
     this.transaction(() => {
-      const checksum = hash(initialMigration);
-      const known = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'schema_migrations' AND type = 'table'").get();
+      const first = {version:1,checksum:hash(initialMigration)};
+      const second = {version:2,checksum:hash(conversationHistoryMigration)};
+      const known = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='schema_migrations' AND type='table'").get();
       if (known) {
-        const revisions = this.db.prepare("SELECT version, checksum FROM schema_migrations").all();
-        if (JSON.stringify(revisions) !== JSON.stringify([{ version: 1, checksum }])) {
-          throw new Error("Unsupported storage schema or migration checksum");
+        const revisions = JSON.stringify(this.db.prepare("SELECT version,checksum FROM schema_migrations ORDER BY version").all());
+        if (revisions === JSON.stringify([first,second])) return;
+        if (revisions !== JSON.stringify([first])) throw new Error("Unsupported storage schema or migration checksum");
+      } else {
+        if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get()) {
+          throw new Error("Storage has no recognized schema");
         }
-        return;
+        this.db.exec(initialMigration);
+        this.db.prepare("INSERT INTO schema_migrations VALUES (1, ?)").run(first.checksum);
       }
-      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get()) {
-        throw new Error("Storage has no recognized schema");
-      }
-      this.db.exec(initialMigration);
-      this.db.prepare("INSERT INTO schema_migrations VALUES (1, ?)").run(checksum);
+      this.db.exec(conversationHistoryMigration);
+      this.db.prepare("INSERT INTO schema_migrations VALUES (2, ?)").run(second.checksum);
       this.options.beforeCommit?.("migration");
     })();
+  }
+
+  lastCharacter(): string | undefined {
+    const row=this.db.prepare("SELECT characterId FROM desktop_current_character WHERE slot=1").get();
+    return typeof row?.characterId==="string"?row.characterId:undefined;
+  }
+
+  lastConversation(characterId:string): string | undefined {
+    const row=this.db.prepare(`SELECT id FROM conversations WHERE characterId=? ORDER BY
+      id=(SELECT conversationId FROM desktop_last_conversation WHERE characterId=?) DESC,
+      archivedAtMs IS NULL DESC, updatedAtMs DESC, id DESC LIMIT 1`).get(characterId,characterId);
+    return typeof row?.id==="string"?row.id:undefined;
+  }
+
+  selectConversation(characterId:string,conversationId:string):void {
+    this.transaction(()=>this.rememberConversation(characterId,conversationId))();
+  }
+
+  private rememberConversation(characterId:string,conversationId:string):void {
+    this.assertScope(characterId,conversationId);
+    this.db.prepare(`INSERT INTO desktop_last_conversation VALUES (?,?)
+      ON CONFLICT(characterId) DO UPDATE SET conversationId=excluded.conversationId`).run(characterId,conversationId);
+    this.db.prepare(`INSERT INTO desktop_current_character VALUES (1,?)
+      ON CONFLICT(slot) DO UPDATE SET characterId=excluded.characterId`).run(characterId);
+  }
+
+  listConversations(characterId:string,query=""):ConversationEntry[] {
+    return this.db.prepare(`SELECT v.id,v.title,v.archivedAtMs FROM conversations v
+      WHERE v.characterId=? AND (?='' OR instr(lower(v.title),lower(?))>0 OR EXISTS(
+        SELECT 1 FROM messages m WHERE m.conversationId=v.id
+          AND NOT EXISTS(SELECT 1 FROM desktop_hidden_message h WHERE h.id=m.id)
+          AND instr(lower(m.text),lower(?))>0))
+      ORDER BY v.updatedAtMs DESC,v.id DESC LIMIT 100`).all(characterId,query,query,query)
+      .map(row=>({id:String(row.id),title:String(row.title),archived:row.archivedAtMs!==null}));
+  }
+
+  private insertConversation(characterId:string,channelId:string):string {
+    const id=randomUUID(),now=this.now();
+    this.db.prepare("INSERT INTO conversations VALUES (?,?,?,?,?,?,NULL)")
+      .run(id,characterId,channelId,"New Conversation",now,now);
+    return id;
+  }
+
+  newConversation(characterId:string,previousId:string):string {
+    return this.transaction(()=>{
+      this.assertScope(characterId,previousId);
+      const row=this.db.prepare("SELECT channelId FROM conversations WHERE id=?").get(previousId)!;
+      this.db.prepare("UPDATE conversations SET archivedAtMs=coalesce(archivedAtMs,?) WHERE id=?").run(this.now(),previousId);
+      const id=this.insertConversation(characterId,String(row.channelId));
+      this.rememberConversation(characterId,id);
+      return id;
+    })();
+  }
+
+  deleteConversation(characterId:string,conversationId:string):string {
+    return this.transaction(()=>{
+      this.assertScope(characterId,conversationId);
+      const row=this.db.prepare("SELECT channelId FROM conversations WHERE id=?").get(conversationId)!;
+      this.db.prepare("DELETE FROM conversations WHERE id=?").run(conversationId);
+      const next=this.lastConversation(characterId)??this.insertConversation(characterId,String(row.channelId));
+      this.rememberConversation(characterId,next);
+      return next;
+    })();
+  }
+
+  messageForRevision(characterId:string,conversationId:string,messageId:string,expectedRevision:number):HistoryRow {
+    this.assertScope(characterId,conversationId);
+    const row=this.db.prepare(`SELECT id,turnId,role,text,revision,status,createdAtMs,ordinal FROM messages
+      WHERE conversationId=? AND id=? AND NOT EXISTS(SELECT 1 FROM desktop_hidden_message h WHERE h.id=messages.id)`)
+      .get(conversationId,messageId) as unknown as HistoryRow|undefined;
+    if(!row||row.revision!==expectedRevision||row.status==="streaming") throw new StorageConflict("Message changed. Refresh and try again.");
+    return row;
+  }
+
+  revisionInput(characterId:string,conversationId:string,messageId:string,revision:number,text:string|null):string {
+    const selected=this.messageForRevision(characterId,conversationId,messageId,revision);
+    if(selected.role==="user"&&text!==null)return text;
+    return String(this.db.prepare("SELECT text FROM messages WHERE turnId=? AND role='user'").get(selected.turnId)!.text);
+  }
+
+  revise(input:{characterId:string;conversationId:string;messageId:string;expectedRevision:number;
+    text:string|null;editId:string;frozenContext:JsonValue}):{turnId:string;user:HistoryRow;assistant:HistoryRow;generate:boolean} {
+    return this.transaction(()=>{
+      const selected=this.messageForRevision(input.characterId,input.conversationId,input.messageId,input.expectedRevision);
+      if(input.text!==null&&(!input.text.isWellFormed()||!input.text.trim()||input.text.length>16000)) throw new StorageConflict("Enter editable text.");
+      const user=this.db.prepare("SELECT * FROM messages WHERE turnId=? AND role='user'").get(selected.turnId) as unknown as HistoryRow;
+      const ass=this.assistant(selected.turnId);
+      const generate=input.text===null||selected.role==="user";
+      const now=this.now();
+      // Copy the superseded version and effective tail before changing either.
+      const start=input.text!==null?selected.ordinal:user.ordinal+1;
+      this.db.prepare(`INSERT INTO desktop_archived_message
+        SELECT conversationId,?,id,ordinal,role,text,revision,status,? FROM messages
+        WHERE conversationId=? AND ordinal>=? AND NOT EXISTS(SELECT 1 FROM desktop_hidden_message h WHERE h.id=messages.id)`)
+        .run(input.editId,now,input.conversationId,start);
+      this.db.prepare(`INSERT OR IGNORE INTO desktop_hidden_message
+        SELECT id FROM messages WHERE conversationId=? AND ordinal>?`).run(input.conversationId,user.ordinal+1);
+      if(input.text!==null)this.db.prepare("UPDATE messages SET text=?,revision=revision+1,status='complete' WHERE id=?")
+        .run(input.text,selected.id);
+      if(generate){
+        this.db.prepare("UPDATE turns SET state='accepted',routeSnapshotJson=?,reason=NULL,finishedAtMs=NULL WHERE id=?")
+          .run(JSON.stringify(input.frozenContext),selected.turnId);
+        this.db.prepare("UPDATE messages SET text='',revision=revision+1,status='streaming' WHERE id=?").run(ass.id);
+      }else{
+        this.db.prepare("UPDATE turns SET state='completed',reason=NULL,finishedAtMs=? WHERE id=?").run(now,selected.turnId);
+      }
+      this.touch(input.conversationId,now);
+      this.event(input.conversationId,"conversation.revised",{messageId:selected.id,editId:input.editId},now);
+      const pair=this.db.prepare("SELECT * FROM messages WHERE turnId=? ORDER BY ordinal").all(selected.turnId) as unknown as [HistoryRow,HistoryRow];
+      return {turnId:selected.turnId,user:pair[0],assistant:pair[1],generate};
+    })();
+  }
+
+  archivedMessages(characterId:string,conversationId:string,before:number) {
+    this.assertScope(characterId,conversationId);
+    return this.db.prepare(`SELECT rowid AS cursor, editId,messageId,role,text,revision,archivedAtMs
+      FROM desktop_archived_message WHERE conversationId=? AND rowid<? ORDER BY rowid DESC LIMIT 25`)
+      .all(conversationId,before).map(row=>({cursor:Number(row.cursor),editId:String(row.editId),messageId:String(row.messageId),
+        role:String(row.role),text:String(row.text),revision:Number(row.revision),archivedAtMs:Number(row.archivedAtMs)}));
   }
 
   seed(profile: CharacterProfile, conversation: { id: string; channelId: string; title: string }): void {
@@ -156,6 +279,8 @@ export class CompanionStore {
         .run(result.turnId, input.conversationId, input.commandId, JSON.stringify(input.frozenContext), now);
       const ordinal = (this.db.prepare("SELECT coalesce(max(ordinal), 0) AS value FROM messages WHERE conversationId = ?")
         .get(input.conversationId) as { value: number }).value;
+      if(ordinal===0)this.db.prepare("UPDATE conversations SET title=? WHERE id=? AND title='New Conversation'")
+        .run(Array.from(input.text.trim().replace(/\s+/g," ")).slice(0,54).join(""),input.conversationId);
       const insert = this.db.prepare("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)");
       insert.run(result.messageId, input.conversationId, result.turnId, ordinal + 1, "user", input.text, "complete", now);
       insert.run(result.assistantMessageId, input.conversationId, result.turnId, ordinal + 2, "assistant", "", "streaming", now);
@@ -221,7 +346,7 @@ export class CompanionStore {
     }
     return (this.db.prepare(`
       SELECT id, turnId, role, text, revision, status, createdAtMs, ordinal FROM messages
-      WHERE conversationId = ? AND ordinal < ? ORDER BY ordinal DESC LIMIT ?
+      WHERE conversationId = ? AND ordinal < ? AND NOT EXISTS(SELECT 1 FROM desktop_hidden_message h WHERE h.id=messages.id) ORDER BY ordinal DESC LIMIT ?
     `).all(conversationId, beforeOrdinal, limit) as unknown as Array<MessageView & { ordinal: number }>).reverse().map(row => ({ ...row }));
   }
 

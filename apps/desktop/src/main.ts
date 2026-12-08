@@ -177,7 +177,7 @@ else void app.whenReady().then(() => {
             const integrity=check.prepare("PRAGMA quick_check(1)").get();
             const version=check.prepare("SELECT version FROM schema_migrations ORDER BY version").all();
             const tables=check.prepare("SELECT name FROM sqlite_master WHERE type='table'").all();
-            if(!integrity||Object.values(integrity)[0]!=="ok"||version.length!==1||version[0]?.version!==1||
+            if(!integrity||Object.values(integrity)[0]!=="ok"||![1,2].includes(version.length)||version.some((row,i)=>row.version!==i+1)||
               !["characters","messages","turns","conversations"].every(name=>tables.some(t=>t.name===name))) throw new Error("This is not a compatible, intact Reflection backup.");
           }finally{check.close();}
           const yes=await dialog.showMessageBox(chat??window,{type:"warning",buttons:["Cancel","Restore on next launch"],defaultId:0,cancelId:0,

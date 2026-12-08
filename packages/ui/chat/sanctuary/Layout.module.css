@@ -139,3 +139,9 @@
 .settings summary {color:var(--angel-gold)}
 .problem {margin:8px 12px}
 @media(max-width:635px){.header h1{display:none}.header header {gap:5px}.header button{padding:4px 6px;font-size:.76rem}}
+
+.conversationControls{flex:none;padding:4px 12px;border-bottom:1px solid var(--border-subtle);font-family:system-ui,sans-serif;font-size:.85rem;max-height:55%;overflow:auto}
+.conversationControls select,.conversationControls input{width:min(100%,180px)}
+.conversationControls details{background:var(--bg-panel);padding:5px 8px;border:0}
+.conversationControls details button+button{margin-left:4px}
+.conversationControls :global(.archived-versions) p{white-space:pre-wrap}

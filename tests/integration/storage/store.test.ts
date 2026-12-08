@@ -116,3 +116,36 @@ it("saves profile and route together without overwriting a newer edit or another
     expect(store.route("different-character")).toBeUndefined();
   } finally { store.close(); }
 });
+
+it("migrates an existing database, preserves archived revisions, and deletes only the confirmed chat",()=>{
+  const original=seeded(path);
+  const first=original.accept(input);
+  original.checkpoint(first.turnId,1,"Original answer.");
+  original.finish(first.turnId,"completed");
+  original.close();
+  // Build the on-disk shape from before conversation history existed.
+  const v1=new DatabaseSync(path);
+  v1.exec(`DROP TABLE desktop_current_character; DROP TABLE desktop_last_conversation;
+    DROP TABLE desktop_hidden_message; DROP TABLE desktop_archived_message; DELETE FROM schema_migrations WHERE version=2;`);
+  v1.close();
+  const store=new CompanionStore(path);
+  try{
+    const next=store.newConversation(profile.id,conversation.id);
+    expect(store.lastConversation(profile.id)).toBe(next);
+    expect(store.history(profile.id,next)).toEqual([]);
+    expect(store.listConversations(profile.id).find(item=>item.id===conversation.id)?.archived).toBe(true);
+    const edited=store.revise({characterId:profile.id,conversationId:conversation.id,messageId:first.messageId,
+      expectedRevision:1,text:"Edited question",editId:"fixture-revision",frozenContext:{}});
+    expect(edited).toMatchObject({generate:true,user:{id:first.messageId,text:"Edited question"},assistant:{id:first.assistantMessageId}});
+    expect(()=>store.revise({characterId:profile.id,conversationId:conversation.id,messageId:first.messageId,
+      expectedRevision:1,text:"Stale",editId:"stale",frozenContext:{}})).toThrow(StorageConflict);
+    store.checkpoint(edited.turnId,edited.assistant.revision,"Fresh answer.");
+    store.finish(edited.turnId,"completed");
+    expect(store.archivedMessages(profile.id,conversation.id,Number.MAX_SAFE_INTEGER).map(x=>x.text)).toContain("Original answer.");
+    store.putMemory(profile.id,"fixture-note","Unrelated long-term memory.");
+    expect(store.deleteConversation(profile.id,conversation.id)).toBe(next);
+    expect(()=>store.history(profile.id,conversation.id)).toThrow(StorageConflict);
+    expect(store.memories(profile.id)[0]?.text).toBe("Unrelated long-term memory.");
+    expect(store.lastConversation(profile.id)).toBe(next);
+  }finally{store.close();}
+});

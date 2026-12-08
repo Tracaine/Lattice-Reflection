@@ -22,6 +22,7 @@ const commandSchema = z.discriminatedUnion("kind", [
     text: text(16000).refine(value => value.trim().length > 0),
     clientInputId: id, source: z.enum(["desktop_text", "transcribed_voice"]),
   })),
+  command("input.revise", z.strictObject({messageId:id,expectedRevision:counter.min(1),text:text(16000).refine(v=>!!v.trim()).nullable()})),
   command("input.capture", z.strictObject({
     captureId: id, action: z.enum(["start", "finish", "cancel"]),
     totalSamples: counter.max(1440000).nullable(),
@@ -39,7 +40,7 @@ export function parseCommand(input: unknown): CompanionCommand {
   if (new TextEncoder().encode(JSON.stringify(value)).byteLength > 262144) {
     throw new RangeError("Control message exceeds 256 KiB");
   }
-  if (value.kind === "input.submit" || value.kind === "input.capture" || value.kind === "visual.set_manual") {
+  if (value.kind === "input.submit" || value.kind === "input.revise" || value.kind === "input.capture" || value.kind === "visual.set_manual") {
     if (Object.values(value.scope).includes(null)) throw new RangeError("Active scope required");
   }
   return value;

@@ -115,3 +115,6 @@
 
 .body p{margin-top:0;white-space:pre-wrap;overflow-wrap:anywhere}
 @media(prefers-reduced-motion:reduce){.message,.streamingCursor{animation:none}}
+
+.actions{display:flex;gap:6px;margin-top:8px;font-family:system-ui,sans-serif}
+.actions button{font-size:.75rem;padding:3px 7px}

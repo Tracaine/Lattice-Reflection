@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, renameSync, rmSync, statSync } from "node:fs";
 
-type Stage = "broker.started" | "dialogue.failed" | "speech.failed" | "desktop.request_failed" | "host.avatar_started" | "host.chat_opened" | "host.chat_closed" | "host.position_failed" | "audio.output";
+type Stage = "conversation.changed" | "broker.started" | "dialogue.failed" | "speech.failed" | "desktop.request_failed" | "host.avatar_started" | "host.chat_opened" | "host.chat_closed" | "host.position_failed" | "audio.output";
 
 /** Bounded local diagnostics. Never accept messages, content, endpoint URLs or secrets. */
 export function previewLog(path: string, stage: Stage, code?: string, diagnosticId?: string): void {

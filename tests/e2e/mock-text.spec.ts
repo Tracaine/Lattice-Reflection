@@ -345,16 +345,21 @@ test("speaks a completed reply with the Windows voice and no provider key", asyn
 });
 
 test("desktop avatar can move and reopen chat without restarting or replaying the turn",async()=>{
-  test.setTimeout(60000);
+  test.setTimeout(85000);
   const {createServer}=await import("node:http");
-  let streamed=0;
-  const server=createServer((request,response)=>{
-    request.resume();
-    request.on("end",()=>{
-      streamed++;
-      response.writeHead(200,{"Content-Type":"text/event-stream"});
+  const requests:Array<Array<{role:string;content:string}>>=[];
+  const server=createServer(async(request,response)=>{
+    const chunks:Buffer[]=[];
+    for await(const chunk of request)chunks.push(Buffer.from(chunk));
+    const messages=JSON.parse(Buffer.concat(chunks).toString("utf8")).messages as Array<{role:string;content:string}>;
+    requests.push(messages);
+    const input=messages.at(-1)?.content;
+    response.writeHead(200,{"Content-Type":"text/event-stream"});
+    if(input==="Test a cancellable stream"){
       response.write('data: {"choices":[{"delta":{"content":"Partial reply stays visible."}}]}\n\n');
-    });
+      return;
+    }
+    response.end("data: "+JSON.stringify({choices:[{delta:{content:"Fixture answer: "+input},finish_reason:"stop"}]})+"\n\ndata: [DONE]\n\n");
   });
   await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
   const endpoint=server.address();
@@ -387,12 +392,13 @@ test("desktop avatar can move and reopen chat without restarting or replaying th
     } catch {return null;}}).toEqual(saved);
 
     // Open the actual Electron context menu, then invoke its native items in the main process.
-    await app.evaluate(({Menu})=>{
+    const interceptMenu=()=>app.evaluate(({Menu})=>{
       const state=globalThis as typeof globalThis & {reflectionMenu?:Electron.Menu};
       Menu.prototype.popup=function(){state.reflectionMenu=this;};
     });
-    const menu=async(label:string)=>{
-      await canvas.click({button:"right"});
+    await interceptMenu();
+    const menu=async(label:string,target=canvas)=>{
+      await target.click({button:"right"});
       await expect.poll(()=>app.evaluate(()=>((globalThis as typeof globalThis & {reflectionMenu?:Electron.Menu}).reflectionMenu?.items??[]).map(i=>i.label)))
         .toEqual(expect.arrayContaining(["Open Chat","Settings","Stop","Quit"]));
       await app.evaluate(({BrowserWindow},label)=>{
@@ -458,7 +464,55 @@ test("desktop avatar can move and reopen chat without restarting or replaying th
     await expect(partial).toHaveAttribute("data-status","streaming");
     await chat.getByRole("button",{name:"Stop",exact:true}).click();
     await expect(partial).toHaveAttribute("data-status","interrupted");
-    expect(streamed).toBe(1);
+    expect(requests).toHaveLength(1);
+
+    const picker=chat.getByRole("combobox",{name:"Saved conversations"});
+    const firstId=await picker.inputValue();
+    await chat.getByRole("button",{name:"New Conversation",exact:true}).click();
+    await expect(picker).not.toHaveValue(firstId);
+    const secondId=await picker.inputValue();
+    const submit=async(text:string,expectAnswer=true)=>{
+      await chat.getByRole("textbox",{name:"Message",exact:true}).fill(text);
+      await chat.getByRole("textbox",{name:"Message",exact:true}).press("Enter");
+      if(expectAnswer)await expect(chat.getByText("Fixture answer: "+text,{exact:true})).toBeVisible();
+    };
+    await submit("Second chat note");
+    const search=chat.getByRole("textbox",{name:"Search saved conversations"});
+    await search.fill("missing phrase");
+    await expect(chat.getByText("No matching saved chats.")).toBeVisible();
+    await search.fill("Second chat note");
+    await expect(chat.getByText("No matching saved chats.")).toHaveCount(0);
+    await search.fill("");
+    await picker.selectOption(firstId);
+    const transcript=()=>chat.getByRole("log",{name:"Transcript"});
+    const first=transcript().locator('[data-role="user"]').filter({hasText:"One shared desktop turn"});
+    await expect(first).toBeVisible();
+    const stable=await first.getAttribute("data-message-id");
+    await first.getByRole("button",{name:"Edit message",exact:true}).click();
+    await chat.getByRole("textbox",{name:"Edit message text"}).fill("Corrected opening");
+    await chat.getByRole("button",{name:"Save and regenerate",exact:true}).click();
+    const edited=transcript().locator('[data-role="user"]').filter({hasText:"Corrected opening"});
+    await expect(edited).toHaveAttribute("data-message-id",stable!);
+    const reply=transcript().locator('[data-role="assistant"]').filter({hasText:"Fixture answer: Corrected opening"});
+    await expect(reply).toBeVisible();
+    await expect(transcript().getByText("Test a cancellable stream",{exact:true})).toHaveCount(0);
+    expect(requests.at(-1)?.filter(m=>m.role!=="system")).toEqual([{role:"user",content:"Corrected opening"}]);
+    const beforeManualEdit=requests.length;
+    await reply.getByRole("button",{name:"Edit reply",exact:true}).click();
+    await chat.getByRole("textbox",{name:"Edit message text"}).fill("My saved corrected reply");
+    await chat.getByRole("button",{name:"Save edit",exact:true}).click();
+    await expect(transcript().getByText("My saved corrected reply",{exact:true})).toBeVisible();
+    expect(requests).toHaveLength(beforeManualEdit);
+    await chat.getByText("Conversation options",{exact:true}).click();
+    await chat.getByRole("button",{name:"Previous versions",exact:true}).click();
+    const archive=chat.getByLabel("Archived revisions",{exact:true});
+    await expect(archive.getByText("One shared desktop turn",{exact:true})).toBeVisible();
+    await expect(archive.getByText("Test a cancellable stream",{exact:true})).toBeVisible();
+    await chat.getByText("Conversation options",{exact:true}).click();
+    await picker.selectOption(secondId);
+    await expect(transcript().getByText("Second chat note",{exact:true})).toBeVisible();
+    await picker.selectOption(firstId);
+    await expect(transcript().getByText("My saved corrected reply",{exact:true})).toBeVisible();
     expect(await readFile(join(dir,"network.log"),"utf8")).toBe("");
     const log=await readFile(join(dir,"preview-diagnostics.jsonl"),"utf8");
     expect(log.match(/"stage":"broker.started"/g)).toHaveLength(1);
@@ -468,6 +522,17 @@ test("desktop avatar can move and reopen chat without restarting or replaying th
     const restored=await app.firstWindow();
     await expect(restored).toHaveURL(/\/avatar\.html$/);
     expect(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]?.getPosition())).toEqual(saved);
+    await interceptMenu();
+    const reopenAfterRestart=app.waitForEvent("window");
+    await menu("Open Chat",restored.locator("canvas"));
+    chat=await reopenAfterRestart;
+    await expect(transcript().getByText("My saved corrected reply",{exact:true})).toBeVisible();
+    expect(requests).toHaveLength(beforeManualEdit);
+    await submit("Continue after restart");
+    expect(requests.at(-1)?.filter(m=>m.role!=="system")).toEqual([
+      {role:"user",content:"Corrected opening"},{role:"assistant",content:"My saved corrected reply"},
+      {role:"user",content:"Continue after restart"},
+    ]);
   } finally {
     await app.close().catch(()=>{});
     server.closeAllConnections();

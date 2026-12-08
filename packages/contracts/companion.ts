@@ -10,6 +10,7 @@ export interface CommandScope {
 export interface CommandBodies {
   "sync.request": { lastEventSeq: number | null };
   "input.submit": { text: string; clientInputId: Id; source: "desktop_text" | "transcribed_voice" };
+  "input.revise": { messageId: Id; expectedRevision: number; text: string | null };
   "input.capture": { captureId: Id; action: "start" | "finish" | "cancel"; totalSamples: number | null };
   "turn.interrupt": { reason: "stop_button" | "barge_in" | "new_input" };
   "character.select": { characterId: Id; conversationId: Id | null };

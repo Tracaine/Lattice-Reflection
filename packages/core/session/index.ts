@@ -30,6 +30,7 @@ export class MockSession {
   private simulatedTurn: string | null = null;
   get running() { return this.busy; }
   get selected() { return this.scope.characterId; }
+  get conversationId() { return this.scope.conversationId; }
 
   private refreshVisual(emit: boolean, turnId: string | null = null) {
     if (this.disconnected) return;
@@ -183,14 +184,16 @@ export class MockSession {
         effect: "scheduled", turnId: null, messageId: null, error: null });
       return;
     }
-    if (command.kind !== "input.submit") return reject("unsupported_capability", "Command unavailable in this desktop build.");
+    if (command.kind !== "input.submit" && command.kind !== "input.revise") return reject("unsupported_capability", "Command unavailable in this desktop build.");
     if (this.busy) return reject("busy", "Wait for the current reply.");
     const { characterId, conversationId, channelId } = this.scope;
-    const { text, clientInputId, source } = command.body;
+
     this.busy = true;
     let turnId: string | null = null;
     const controller = new AbortController();
     try {
+      const text = command.kind==="input.submit"?command.body.text:
+        this.store.revisionInput(characterId,conversationId,command.body.messageId,command.body.expectedRevision,command.body.text);
       const profile = this.store.getProfile(characterId);
       const picked = this.pickBackend?.(characterId);
       const backend = picked?.backend ?? builtinMock(this.binding);
@@ -201,32 +204,47 @@ export class MockSession {
       const tokens = new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
       const relevant = memories.map(m => ({m, score: new Set((m.text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter(t => tokens.has(t))).size}))
         .filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,5).map(x=>x.m);
-      const accepted = this.store.accept({
-        characterId, conversationId, commandId: command.commandId, text, clientInputId, source,
-        frozenContext: { modelId: picked?.modelId ?? selection.profile.modelId, selectionId: selection.selectionId,
-          routeRevision: selection.sourceRouteRevision, routeId: selection.sourceRouteId,
-          connectionRevision: selection.connection.revision, memoryIds: relevant.map(m=>m.id), profileRevision: profile.revision },
-      });
-      this.emit("command.result", {
-        commandId: command.commandId, status: "accepted", effect: "committed",
-        turnId: accepted.turnId, messageId: accepted.messageId, error: null,
-      }, accepted.turnId);
-      if (accepted.duplicate) return;
-      turnId = accepted.turnId;
-      this.active = {turnId, messageId: accepted.assistantMessageId, controller};
-      this.posture("thinking",turnId);
-      const history = this.store.history(characterId, conversationId, 20);
-      const userMessage = history.find(message => message.id === accepted.messageId);
-      if (!userMessage) throw new Error("Accepted message missing");
-      const { ordinal: _, ...user } = userMessage;
-      this.emit("turn.started", { turnId, userMessage: user, assistantMessageId: accepted.assistantMessageId }, turnId);
-      let revision = 1;
+      const frozenContext = { modelId: picked?.modelId ?? selection.profile.modelId, selectionId: selection.selectionId,
+        routeRevision: selection.sourceRouteRevision, routeId: selection.sourceRouteId,
+        connectionRevision: selection.connection.revision, memoryIds: relevant.map(m=>m.id), profileRevision: profile.revision };
+      let messageId:string,assistantMessageId:string,revision=1;
+
+      if(command.kind==="input.revise"){
+        const edited=this.store.revise({characterId,conversationId,...command.body,editId:command.commandId,frozenContext});
+        messageId=edited.user.id;
+        assistantMessageId=edited.assistant.id;
+        revision=edited.assistant.revision;
+        this.emit("command.result",{commandId:command.commandId,status:"accepted",effect:"committed",
+          turnId:edited.turnId,messageId:command.body.messageId,error:null},edited.turnId);
+        this.resetPresentation("interrupt");
+        if(!edited.generate){this.snapshot();return;}
+        turnId=edited.turnId;
+        this.active={turnId,messageId:assistantMessageId,controller};
+        this.posture("thinking",turnId);
+        // Snapshots replace the visible tail instead of adding a duplicate turn on edit.
+        this.snapshot();
+      }else{
+        const accepted=this.store.accept({characterId,conversationId,commandId:command.commandId,...command.body,frozenContext});
+        this.emit("command.result",{commandId:command.commandId,status:"accepted",effect:"committed",
+          turnId:accepted.turnId,messageId:accepted.messageId,error:null},accepted.turnId);
+        if(accepted.duplicate)return;
+        turnId=accepted.turnId;
+        messageId=accepted.messageId;
+        assistantMessageId=accepted.assistantMessageId;
+        this.active={turnId,messageId:assistantMessageId,controller};
+        this.posture("thinking",turnId);
+        const userMessage=this.store.history(characterId,conversationId,2).find(message=>message.id===messageId);
+        if(!userMessage)throw new Error("Accepted message missing");
+        const {ordinal:_,...user}=userMessage;
+        this.emit("turn.started",{turnId,userMessage:user,assistantMessageId},turnId);
+      }
+      const history=this.store.history(characterId,conversationId,20);
       let offset = 0;
       let outcome: "completed" | "failed" | "cancelled" = "failed";
       let finishKind: "completed" | "limited" | "filtered" = "completed";
       for await (const event of backend.runTurn({
         scope: { characterId, conversationId, channelId, turnId },
-        input: { messageId: accepted.messageId, text },
+        input: { messageId, text },
         context: capabilities.contextOwner==="external" ? null : { instructions: profile.instructions, memories: relevant, history: history
           .filter(message => message.turnId !== turnId)
           .map(message => ({ role: message.role, text: message.text, partial: message.status !== "complete" })) },
@@ -255,7 +273,7 @@ export class MockSession {
       this.emit("turn.finished", { turnId, state: outcome, warnings: [] }, turnId);
     } catch (error) {
       if (turnId === null) {
-        reject(error instanceof Error && error.constructor.name === "StorageConflict" ? "conflict" : "storage_failed", "Could not save this input.");
+        reject(error instanceof Error && error.constructor.name === "StorageConflict" ? "conflict" : "storage_failed", command.kind==="input.revise"?"Could not revise this message. Refresh and try again.":"Could not save this input.");
       } else {
         try { this.store.finish(turnId, "failed"); } catch { /* Startup recovery preserves committed text. */ }
         this.emit("system.problem", { code: "storage_failed", message: "The turn could not finish.", retryable: false, diagnosticId: randomUUID() }, turnId);

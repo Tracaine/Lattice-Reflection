@@ -21,16 +21,16 @@ if (!path) throw new Error("Database location missing");
 mkdirSync(dirname(path), { recursive: true });
 const store = new CompanionStore(path);
 const channel = config.channels.find(channel => channel.kind === "desktop");
-const profile = config.characters[0];
-if (!channel || !profile) throw new Error("Desktop seed incomplete");
-const conversations = config.characters.map((character, index) => {
+const firstProfile = config.characters[0];
+if (!channel || !firstProfile) throw new Error("Desktop seed incomplete");
+config.characters.forEach((character, index) => {
+  if(store.lastConversation(character.id))return;
   const id = `10000000-0000-4000-8000-${String(71 + index).padStart(12, "0")}`;
-  const conversation = { id, channelId: channel.id, title: character.name };
-  store.seed(character, conversation);
-  return conversation;
+  store.seed(character,{id,channelId:channel.id,title:character.name});
 });
-const conversation = conversations[0];
-if (!conversation) throw new Error("Offline conversation seed incomplete");
+const profile=config.characters.find(item=>item.id===store.lastCharacter())??firstProfile;
+const conversationId=store.lastConversation(profile.id);
+if(!conversationId)throw new Error("Offline conversation seed incomplete");
 const logPath = join(dirname(path), "preview-diagnostics.jsonl");
 previewLog(logPath, "broker.started");
 const resolved = resolvePreviewRoute(config, mockRoute, 1, profile.id, channel.id);
@@ -48,6 +48,11 @@ const op = z.discriminatedUnion("op", [
   z.strictObject({op:z.literal("load")}),
   z.strictObject({op:z.literal("visual.simulate"), event:z.enum(["connected","incoming","reply_processing","reply_sent"])}),
   z.strictObject({op:z.literal("select"), characterId:id}),
+  z.strictObject({op:z.literal("conversations.search"), characterId:id, query:z.string().max(200)}),
+  z.strictObject({op:z.literal("conversation.new"), conversationId:id}),
+  z.strictObject({op:z.literal("conversation.select"), conversationId:id, targetId:id}),
+  z.strictObject({op:z.literal("conversation.delete"), conversationId:id, confirm:z.literal(true)}),
+  z.strictObject({op:z.literal("conversation.versions"), conversationId:id, before:z.number().int().positive()}),
   z.strictObject({op:z.literal("profile"), characterId:id, expectedRevision:z.number().int().positive(), name:z.string().trim().min(1).max(80), biography:z.string().max(6000), instructions:z.string().max(12000), settings:routeSchema}),
   z.strictObject({op:z.literal("memory.put"), id:id, text:z.string().trim().min(1).max(2000)}),
   z.strictObject({op:z.literal("memory.delete"), id:id}),
@@ -57,9 +62,8 @@ const op = z.discriminatedUnion("op", [
   z.strictObject({op:z.literal("speech.cancel"), requestId:id}),
   z.strictObject({op:z.literal("transcribe"), requestId:id, pcm:z.instanceof(ArrayBuffer)}),
 ]);
-const scopeAt = (index: number) => ({
-  characterId:config.characters[index]!.id, conversationId:conversations[index]!.id, channelId:channel.id,
-  avatarId:store.getProfile(config.characters[index]!.id).avatarId,
+const scopeFor = (characterId:string, conversationId:string) => ({
+  characterId, conversationId, channelId:channel.id, avatarId:store.getProfile(characterId).avatarId,
 });
 const envKeys:Record<ProviderSlot,string> = {
   openai:"OPENAI_API_KEY",openrouter:"OPENROUTER_API_KEY",lmstudio:"LM_STUDIO_API_KEY",speech:"OPENAI_SPEECH_API_KEY",
@@ -84,10 +88,11 @@ type ClientPort = Electron.MessagePortMain;
 const clients = new Set<ClientPort>();
 const broadcast = (value:unknown) => { for (const port of clients) port.postMessage(value); };
 const session = new MockSession(store, {
-  characterId: profile.id, conversationId: conversation.id, channelId: conversation.channelId, avatarId: profile.avatarId,
+  ...scopeFor(profile.id,conversationId),
 }, resolved, message => {
   if (message.kind === "system.problem") previewLog(logPath, "dialogue.failed", message.body.code, message.body.diagnosticId);
   broadcast(message);
+  if(message.kind==="turn.finished")management();
 }, id => {
   const settings = routeFor(id);
   const selected = resolvePreviewRoute(config, settings, store.getProfile(id).revision, id, channel.id);
@@ -102,7 +107,8 @@ const mediaCancel = () => { media?.controller.abort(); media = null; };
 const management = () => {
   const selected = session.selected;
   broadcast({ type:"desktop.state", profiles: config.characters.map(item=>store.getProfile(item.id)),
-    settings:routeFor(selected), memories:store.memories(selected), selected });
+    settings:routeFor(selected), memories:store.memories(selected), selected,
+    conversationId:session.conversationId,conversations:store.listConversations(selected) });
 };
 const manage = async (value:unknown, post:(value:unknown)=>void, surface:string) => {
   const parsed = op.safeParse(value);
@@ -110,15 +116,44 @@ const manage = async (value:unknown, post:(value:unknown)=>void, surface:string)
   const cmd = parsed.data;
   if (surface === "chat" && (cmd.op === "speech" || cmd.op === "speech.test" || cmd.op === "visual.simulate")) return;
   if (surface === "avatar" && cmd.op === "transcribe") return;
-  const charIndex = config.characters.findIndex(item=>item.id===session.selected);
-  const current = scopeAt(charIndex);
+  const current = scopeFor(session.selected,session.conversationId);
   if (cmd.op === "load") { management(); return; }
   if (cmd.op === "visual.simulate") { session.simulateChannel(cmd.event); return; }
   if (cmd.op === "select") {
-    const index = config.characters.findIndex(item=>item.id===cmd.characterId);
-    if (index < 0) throw new Error("Unknown character.");
+    const target=config.characters.find(item=>item.id===cmd.characterId);
+    if(!target)throw new Error("Unknown character.");
+    const id=store.lastConversation(target.id);
+    if(!id)throw new Error("Conversation unavailable.");
     mediaCancel();
-    session.select(scopeAt(index), management); return;
+    session.select(scopeFor(target.id,id),()=>{store.selectConversation(target.id,id);management();});return;
+  }
+  if(cmd.op==="conversations.search"){
+    if(cmd.characterId!==current.characterId)return;
+    post({type:"desktop.conversations",characterId:current.characterId,query:cmd.query,
+      matches:store.listConversations(current.characterId,cmd.query)});return;
+  }
+  if(cmd.op==="conversation.versions"){
+    if(cmd.conversationId!==current.conversationId)return;
+    let units=0;
+    const rows=store.archivedMessages(current.characterId,current.conversationId,cmd.before).filter(row=>(units+=row.text.length)<=65000);
+    post({type:"desktop.versions",conversationId:current.conversationId,rows,next:rows.at(-1)?.cursor??null});return;
+  }
+  if(cmd.op==="conversation.new"||cmd.op==="conversation.select"||cmd.op==="conversation.delete"){
+    if(cmd.conversationId!==current.conversationId||session.running){
+      post({type:"desktop.error",message:"Wait for the active reply, or press Stop, before switching conversations."});return;
+    }
+    let next=current.conversationId;
+    try {
+      if(cmd.op==="conversation.new")next=store.newConversation(current.characterId,current.conversationId);
+      if(cmd.op==="conversation.select"){next=cmd.targetId;store.selectConversation(current.characterId,next);}
+      if(cmd.op==="conversation.delete")next=store.deleteConversation(current.characterId,current.conversationId);
+    }catch{
+      post({type:"desktop.error",message:"Could not change conversations. Your current chat was kept."});return;
+    }
+    if(next!==current.conversationId)mediaCancel();
+    session.select(scopeFor(current.characterId,next),management);
+    previewLog(logPath,"conversation.changed",cmd.op.replace("conversation.",""));
+    return;
   }
   if (cmd.op === "profile") {
     if (cmd.settings.kind!=="mock" && !cmd.settings.model) throw new Error("Enter an exact model ID.");

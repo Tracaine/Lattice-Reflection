@@ -41,3 +41,24 @@ export const initialMigration = `
     kind TEXT NOT NULL, payload TEXT NOT NULL CHECK(json_valid(payload)), createdAtMs INTEGER NOT NULL
   ) STRICT;
 `;
+
+export const conversationHistoryMigration = `
+  CREATE TABLE desktop_last_conversation (
+    characterId TEXT PRIMARY KEY REFERENCES characters(id),
+    conversationId TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE
+  ) STRICT;
+  CREATE TABLE desktop_current_character (
+    slot INTEGER PRIMARY KEY CHECK(slot = 1), characterId TEXT NOT NULL REFERENCES characters(id)
+  ) STRICT;
+  CREATE TABLE desktop_hidden_message (
+    id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
+  ) STRICT;
+  CREATE TABLE desktop_archived_message (
+    conversationId TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    editId TEXT NOT NULL, messageId TEXT NOT NULL, ordinal INTEGER NOT NULL,
+    role TEXT NOT NULL, text TEXT NOT NULL, revision INTEGER NOT NULL,
+    status TEXT NOT NULL, archivedAtMs INTEGER NOT NULL,
+    PRIMARY KEY(editId,messageId)
+  ) STRICT;
+  CREATE INDEX desktop_archived_scope ON desktop_archived_message(conversationId, archivedAtMs);
+`;

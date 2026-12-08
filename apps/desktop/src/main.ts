@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 
 import { ProviderVault } from "./vault";
 import { compatibleBaseUrl } from "../../../packages/inference/adapters/compatible/url";
+import type { MicrophoneState } from "../../../packages/contracts/desktop-voice";
 import { isProviderSlot } from "../../../packages/contracts/credentials";
 import { previewLog } from "./main/preview-log";
 import { AvatarAssets, readCandidate } from "./main/assets/avatar-assets";
@@ -104,11 +105,11 @@ else void app.whenReady().then(() => {
     } catch(error) { return {error:error instanceof Error?error.message:"Could not load avatar."}; }
   });
   session.defaultSession.setPermissionCheckHandler((contents,permission,requestingOrigin,details) =>
-    (contents===chat?.webContents || combined&&contents===window.webContents) && requestingOrigin===origin && permission==="media" && details.mediaType==="audio");
+    (contents===window.webContents) && requestingOrigin===origin && permission==="media" && details.mediaType==="audio");
   session.defaultSession.setPermissionRequestHandler((contents, permission, respond, details) =>
-    respond((combined&&contents===window.webContents&&details.requestingUrl===origin+"/index.html" ||
-      contents===chat?.webContents&&(details.requestingUrl===origin+"/chat.html"||details.requestingUrl===origin+"/chat.html?settings=1")) &&
-      permission==="media" && "mediaTypes" in details && details.mediaTypes.length===1 && details.mediaTypes[0]==="audio"));
+    respond(contents===window.webContents&&details.requestingUrl===origin+avatarPage&&
+      permission==="media"&&"mediaTypes" in details&&details.mediaTypes.length===1&&details.mediaTypes[0]==="audio"));
+
   const database = join(app.getPath("userData"),"companion.sqlite");
   const pending = database+".restore-pending";
   if(existsSync(pending)){
@@ -236,6 +237,25 @@ else void app.whenReady().then(() => {
     window.on("move",()=>{clearTimeout(saveTimer);saveTimer=setTimeout(savePosition,180);});
     window.on("close",()=>{clearTimeout(saveTimer);savePosition();});
     window.once("ready-to-show",()=>window.showInactive());
+    let microphone:MicrophoneState={conversationId:null,recording:false,status:"",devices:[],draft:null};
+    const sendMic=()=>{if(chat&&!chat.isDestroyed())chat.webContents.send("companion:mic",microphone);};
+    ipcMain.on("companion:mic", (event,update:unknown)=>{
+      if(!fromAvatar(event)||!update||typeof update!=="object")return;
+      const state=update as MicrophoneState;
+      if(typeof state.recording!=="boolean"||typeof state.status!=="string"||state.status.length>300||
+        !Array.isArray(state.devices)||state.devices.length>30||
+        state.conversationId!==null&&(typeof state.conversationId!=="string"||!(/^[a-f0-9-]{36}$/.test(state.conversationId)))||
+        state.draft!==null&&(typeof state.draft!=="string"||state.draft.length>16000))return;
+      const devices=state.devices.filter(d=>d&&typeof d.id==="string"&&d.id.length<=256&&typeof d.label==="string"&&d.label.length<=256);
+      microphone={...state,devices};sendMic();
+    });
+    ipcMain.handle("companion:mic",event=>fromChat(event)?microphone:null);
+    ipcMain.on("companion:mic-take",(event,conversationId:unknown)=>{
+      if(fromChat(event)&&conversationId===microphone.conversationId){
+        microphone={...microphone,draft:null};
+        if(!window.isDestroyed())window.webContents.send("companion:host-action","mic.draft.taken");
+      }
+    });
     let voiceEnabled=false;
     let voiceVolume=.72;
     ipcMain.on("companion:audio-log",(event,code:unknown)=>{
@@ -257,8 +277,8 @@ else void app.whenReady().then(() => {
     });
     ipcMain.handle("companion:voice-state",event=>owner(event)&&voiceEnabled);
     ipcMain.on("companion:host-action",(event,action:unknown)=>{
-      if(fromAvatar(event)&&action==="chat"){showChat();return;}
-      if(fromChat(event)&&["voice.toggle","voice.test","avatar.choose","avatar.clear"].includes(String(action)))sendAvatar(String(action));
+      if(fromAvatar(event)&&(action==="chat"||action==="mic.show-draft")){showChat();return;}
+      if(fromChat(event)&&["voice.toggle","voice.test","avatar.choose","avatar.clear","mic.start","mic.finish","mic.cancel","mic.refresh"].includes(String(action)))sendAvatar(String(action));
     });
     let drag:{px:number;py:number;x:number;y:number}|null=null;
     ipcMain.on("companion:drag",(event,phase:unknown,px:unknown,py:unknown)=>{
@@ -274,6 +294,8 @@ else void app.whenReady().then(() => {
       {type:"separator"},
       {label:voiceEnabled?"Mute":"Unmute",click:()=>sendAvatar("voice.toggle")},
       {label:"Stop",click:()=>sendAvatar("stop")},
+      {label:microphone.recording?"Finish recording":"Start microphone",click:()=>sendAvatar(microphone.recording?"mic.finish":"mic.start")},
+      {label:"Cancel microphone",click:()=>sendAvatar("mic.cancel")},
       {type:"separator"},
       {label:"Quit",click:()=>app.quit()},
     ]).popup({window});

@@ -15,6 +15,7 @@ import { MockSession } from "../../../packages/core/session";
 import { compatibleBaseUrl } from "../../../packages/inference/adapters/compatible/url";
 import { RouteConfigurationError } from "../../../packages/inference/routing";
 import { resolvePreviewRoute } from "./main/preview-route";
+import { ReplySpeech } from "./main/reply-speech";
 import { previewLog } from "./main/preview-log";
 
 const config = seed as SeedConfiguration;
@@ -41,6 +42,10 @@ const routeSchema = z.strictObject({
   port:z.number().int().min(1).max(65535), buffered:z.boolean(), speech:z.boolean(), localVoice:z.boolean().optional(), voice:z.string().regex(/^[a-z0-9_-]{1,80}$/i),
   maxOutputTokens:z.number().int().min(1).max(32768).optional(),contextWindowTokens:z.number().int().min(512).max(262144).optional(),
   historyMessages:z.number().int().min(0).max(98).optional(),temperature:z.number().min(0).max(2).optional(),
+  transcription:z.enum(["off","openai","local"]).optional(),
+  sttBase:z.string().max(512).optional(),
+  sttModel:z.string().trim().max(200).optional(),
+  micDevice:z.string().max(256).optional(),autoSendVoice:z.boolean().optional(),
 });
 const defaultSettings = {...mockRoute, speech:false, voice:"alloy"};
 const routeFor = (id: string) => {
@@ -65,6 +70,8 @@ const op = z.discriminatedUnion("op", [
   z.strictObject({op:z.literal("memory.delete"), id:id}),
   z.strictObject({op:z.literal("history"), query:z.string().max(200), before:z.number().int().positive()}),
   z.strictObject({op:z.literal("speech"), messageId:id, requestId:id}),
+  z.strictObject({op:z.literal("speech.subscribe"),enabled:z.boolean()}),
+  z.strictObject({op:z.literal("speech.segment.done"),utteranceId:id}),
   z.strictObject({op:z.literal("speech.test"), requestId:id}),
   z.strictObject({op:z.literal("speech.cancel"), requestId:id}),
   z.strictObject({op:z.literal("transcribe"), requestId:id, pcm:z.instanceof(ArrayBuffer)}),
@@ -73,7 +80,7 @@ const scopeFor = (characterId:string, conversationId:string) => ({
   characterId, conversationId, channelId:channel.id, avatarId:store.getProfile(characterId).avatarId,
 });
 const envKeys:Partial<Record<ProviderSlot,string>> = {
-  openai:"OPENAI_API_KEY",openrouter:"OPENROUTER_API_KEY",lmstudio:"LM_STUDIO_API_KEY",speech:"OPENAI_SPEECH_API_KEY",
+  openai:"OPENAI_API_KEY",openrouter:"OPENROUTER_API_KEY",lmstudio:"LM_STUDIO_API_KEY",speech:"OPENAI_SPEECH_API_KEY",transcription:"OPENAI_TRANSCRIPTION_API_KEY",
 };
 const keyRequests=new Map<string,(value?:string,error?:boolean)=>void>();
 const providerKey = (slot:ProviderSlot,scope?:string) => new Promise<string|undefined>((resolve,reject)=>{
@@ -99,6 +106,7 @@ const session = new MockSession(store, {
 }, resolved, message => {
   if (message.kind === "system.problem") previewLog(logPath, "dialogue.failed", message.body.code, message.body.diagnosticId);
   broadcast(message);
+  replySpeech.accept(message);
   if(message.kind==="turn.finished")management();
 }, id => {
   const settings=routeFor(id);
@@ -114,6 +122,29 @@ const session = new MockSession(store, {
     maxOutputTokens:selected.parameters.maxOutputTokens,contextWindowTokens:selected.profile.capabilities.contextWindowTokens},key);
   return {backend,selection:selected,historyMessages:settings.historyMessages??20};
 });
+async function synthesizeHosted(text:string,voice:string,signal:AbortSignal){
+  const key=await providerKey("speech");
+  signal.throwIfAborted();
+  if(!key)throw Error("Add a key for OpenAI voice output under Provider keys.");
+  const id=randomUUID(),parts:ArrayBuffer[]=[];
+  let size=0,finished=false;
+  for await(const event of openAISpeech({key,voice}).synthesize({utteranceId:id,segmentId:id,text,voiceBindingId:id},signal)){
+    signal.throwIfAborted();
+    if(event.kind==="failed")throw Error(event.error.message);
+    if(event.kind==="finished")finished=true;
+    if(event.kind==="audio"){parts.push(event.pcm);size+=event.pcm.byteLength;}
+  }
+  if(!finished)throw Error("Speech was incomplete.");
+  const pcm=new Uint8Array(size);
+  let offset=0;for(const part of parts){pcm.set(new Uint8Array(part),offset);offset+=part.byteLength;}
+  return pcm.buffer;
+}
+let speechOwner:ClientPort|undefined;
+const replySpeech=new ReplySpeech(()=>{
+  const settings=routeFor(session.selected);
+  if("localVoice" in settings&&settings.localVoice)return {label:"Speaking · Windows voice",synthesize:speakWindows};
+  if(settings.speech)return {label:"Speaking · audio-timed mouth movement",synthesize:(text,signal)=>synthesizeHosted(text,settings.voice,signal)};
+},code=>previewLog(logPath,"audio.output",code));
 let media: {id:string;controller:AbortController} | null = null;
 const mediaCancel = () => { media?.controller.abort(); media = null; };
 const management = () => {
@@ -122,12 +153,19 @@ const management = () => {
     settings:routeFor(selected), memories:store.memories(selected), selected,
     conversationId:session.conversationId,conversations:store.listConversations(selected) });
 };
-const manage = async (value:unknown, post:(value:unknown)=>void, surface:string) => {
+const manage = async (value:unknown, post:(value:unknown)=>void, surface:string, port:ClientPort) => {
   const parsed = op.safeParse(value);
   if (!parsed.success) { post({type:"desktop.error",message:"Invalid settings or request."}); return; }
   const cmd = parsed.data;
   if (surface === "chat" && (cmd.op === "speech" || cmd.op === "speech.test" || cmd.op === "visual.simulate")) return;
-  if (surface === "avatar" && cmd.op === "transcribe") return;
+  if(cmd.op==="speech.subscribe"||cmd.op==="speech.segment.done"){
+    if(surface==="chat")return;
+    if(cmd.op==="speech.subscribe"){
+      speechOwner=cmd.enabled?port:undefined;
+      replySpeech.subscribe(cmd.enabled?post:undefined);
+    }else if(speechOwner===port)replySpeech.done(cmd.utteranceId);
+    return;
+  }
   const current = scopeFor(session.selected,session.conversationId);
   if (cmd.op === "load") { management(); return; }
   if (cmd.op === "visual.simulate") { session.simulateChannel(cmd.event); return; }
@@ -189,6 +227,11 @@ const manage = async (value:unknown, post:(value:unknown)=>void, surface:string)
     if((cmd.settings.maxOutputTokens??1024)>=(cmd.settings.contextWindowTokens??8192)){
       post({type:"desktop.error",message:"Output limit must be smaller than the context window."});return;
     }
+    if(cmd.settings.transcription==="local"){
+      try{if(!cmd.settings.sttModel)throw Error("Enter the local transcription model name.");
+        compatibleBaseUrl(cmd.settings.sttBase??"",true);
+      }catch(error){post({type:"desktop.error",message:error instanceof Error?error.message:"Check the local transcription connection."});return;}
+    }
     try {
       if (cmd.characterId !== current.characterId) throw new StorageConflict("You switched characters before saving.");
       store.saveDesktopProfile(cmd.characterId,cmd.expectedRevision,
@@ -208,58 +251,41 @@ const manage = async (value:unknown, post:(value:unknown)=>void, surface:string)
   }
   if (cmd.op === "speech.cancel") { if(media?.id===cmd.requestId) mediaCancel(); return; }
   if (cmd.op === "speech" || cmd.op === "speech.test" || cmd.op === "transcribe") {
-    const settings = routeFor(current.characterId);
-    const useWindows = cmd.op === "speech.test" || cmd.op === "speech" && "localVoice" in settings && settings.localVoice === true;
-    if (!settings.speech && !useWindows) {
-      post({type:"desktop.media.error",requestId:cmd.requestId,message:"Enable speech for this character first."}); return;
-    }
+    const settings=routeFor(current.characterId);
+    const transcription="transcription" in settings?settings.transcription??"off":"off";
+    const localVoice="localVoice" in settings&&settings.localVoice===true;
+    const fail=(message:string)=>post({type:"desktop.media.error",requestId:cmd.requestId,message});
+    if(cmd.op==="transcribe"&&transcription==="off"){fail("Microphone transcription is off. Typing still works.");return;}
+    if(cmd.op==="speech"&&!localVoice&&!settings.speech){fail("Enable speech for this character first.");return;}
     mediaCancel();
-    const controller = new AbortController();
-    media = {id:cmd.requestId,controller};
-    const signal=controller.signal;
-    try {
-      if (useWindows) {
-        let text = "Hello, Bill. This is my Windows voice. Can you hear me?";
-        if (cmd.op === "speech") {
-          const message = store.history(current.characterId, current.conversationId, 5).find(m => m.id === cmd.messageId);
-          if (message?.role !== "assistant" || message.status !== "complete" || !message.text) throw Error("Speech requires a completed reply.");
-          text = message.text;
-        }
-        const pcm = await speakWindows(text, signal);
-        if (!signal.aborted) post({type:"desktop.pcm",requestId:cmd.requestId,pcm});
+    const controller=new AbortController(),signal=controller.signal;
+    media={id:cmd.requestId,controller};
+    try{
+      if(cmd.op==="transcribe"){
+        const local=transcription==="local";
+        const key=local?"":await providerKey("transcription");
+        if(signal.aborted)return;
+        if(!local&&!key)throw Error("Add an OpenAI microphone transcription key under Provider keys, or use a local transcription server.");
+        const config=local&&"sttBase" in settings ? {
+          transcriptionUrl:compatibleBaseUrl(settings.sttBase??"",true)+"/audio/transcriptions",
+          transcriptionModel:settings.sttModel??"whisper-1",
+        } : {};
+        const {text}=await openAISpeech({key:key??"",voice:settings.voice,...config}).transcribe(
+          {captureId:cmd.requestId,pcm:cmd.pcm,sampleRate:24000,channels:1,language:null},signal);
+        if(!signal.aborted)post({type:"desktop.transcript",requestId:cmd.requestId,text});
         return;
       }
-      const key=await providerKey("speech");
-      if(signal.aborted)return;
-      if(!key)throw Error("Add a key for OpenAI speech under Provider keys.");
-      const provider=openAISpeech({key,voice:settings.voice});
-      if (cmd.op==="speech") {
-        const message=store.history(current.characterId,current.conversationId,5).find(m=>m.id===cmd.messageId);
-        if(message?.role!=="assistant"||message.status!=="complete"||!message.text)throw Error("Speech requires a completed reply.");
-        const parts:ArrayBuffer[]=[];
-        let size=0,finished=false;
-        for await (const event of provider.synthesize({utteranceId:cmd.requestId,segmentId:cmd.requestId,text:message.text,voiceBindingId:cmd.requestId},signal)){
-          if(signal.aborted)return;
-          if(event.kind==="failed")throw Error(event.error.message);
-          if(event.kind==="finished")finished=true;
-          if(event.kind==="audio"){parts.push(event.pcm);size+=event.pcm.byteLength;}
-        }
-        if(!signal.aborted&&finished){
-          const pcm=new Uint8Array(size);let at=0;
-          for(const part of parts){pcm.set(new Uint8Array(part),at);at+=part.byteLength;}
-          post({type:"desktop.pcm",requestId:cmd.requestId,pcm:pcm.buffer});
-        }
-      } else {
-        const result=await provider.transcribe({captureId:cmd.requestId,pcm:cmd.pcm,sampleRate:24000,channels:1,language:null},signal);
-        if(!signal.aborted)post({type:"desktop.transcript",requestId:cmd.requestId,text:result.text});
+      const text=cmd.op==="speech.test"?"Hello, Bill. This is my Windows voice. Can you hear me?":
+        store.history(current.characterId,current.conversationId,5).find(m=>m.id===cmd.messageId&&m.role==="assistant"&&m.status==="complete")?.text;
+      if(!text)throw Error("Speech requires a completed reply.");
+      const pcm=cmd.op==="speech.test"||localVoice?await speakWindows(text,signal):await synthesizeHosted(text,settings.voice,signal);
+      if(!signal.aborted)post({type:"desktop.pcm",requestId:cmd.requestId,pcm});
+    }catch(error){
+      if(!signal.aborted){
+        previewLog(logPath,"speech.failed",cmd.op==="transcribe"?"transcription":localVoice?"windows_voice":"openai_speech");
+        fail(error instanceof Error&&error.name==="Error"?error.message:cmd.op==="transcribe"?"Transcription is unavailable. You can still type.":"Speech request failed.");
       }
-    } catch (error) {
-      if(!signal.aborted) {
-        previewLog(logPath, "speech.failed", useWindows ? "windows_voice" : "openai_speech");
-        post({type:"desktop.media.error",requestId:cmd.requestId,
-          message:error instanceof Error&&error.name==="Error"?error.message:"Speech request failed."});
-      }
-    } finally { if (media?.id===cmd.requestId) media=null; }
+    }finally{if(media?.id===cmd.requestId)media=null;}
     return;
   }
   management();
@@ -282,11 +308,11 @@ process.parentPort.on("message", event => {
   let ready = false;
   let closed = false;
   const post = (value:unknown) => { if (!closed) port.postMessage(value); };
-  port.on("close", () => { closed = true; clients.delete(port); });
+  port.on("close", () => { closed = true; clients.delete(port); if(speechOwner===port){speechOwner=undefined;replySpeech.subscribe(undefined);} });
   port.on("message", message => {
     if (ready) {
       if (message.data?.type === "desktop.management") {
-        void manage(message.data.body, post, surface).catch(() => {
+        void manage(message.data.body, post, surface,port).catch(() => {
           previewLog(logPath, "desktop.request_failed");
           post({type:"desktop.error",message:"The requested local operation could not be completed."});
         });

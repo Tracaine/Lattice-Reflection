@@ -1,3 +1,4 @@
+import type { MicrophoneState } from "../../../packages/contracts/desktop-voice";
 import { contextBridge, ipcRenderer } from "electron";
 
 contextBridge.exposeInMainWorld("companionHost", {
@@ -7,6 +8,14 @@ contextBridge.exposeInMainWorld("companionHost", {
   backup() { return ipcRenderer.invoke("companion:data","backup"); },
   restore() { return ipcRenderer.invoke("companion:data","restore"); },
   avatar(op: string, id: string, token?: string) { return ipcRenderer.invoke("companion:avatar",op,id,token); },
+  setMicState(state:MicrophoneState){ipcRenderer.send("companion:mic",state);},
+  getMicState(){return ipcRenderer.invoke("companion:mic");},
+  takeMicDraft(conversationId:string){ipcRenderer.send("companion:mic-take",conversationId);},
+  onMicState(listener:(state:MicrophoneState)=>void){
+    const handle=(_event:Electron.IpcRendererEvent,state:MicrophoneState)=>listener(state);
+    ipcRenderer.on("companion:mic",handle);
+    return ()=>ipcRenderer.removeListener("companion:mic",handle);
+  },
   hostAction(action:string) {ipcRenderer.send("companion:host-action",action);},
   openAvatarMenu() {ipcRenderer.send("companion:menu");},
   drag(phase:string,x?:number,y?:number) {ipcRenderer.send("companion:drag",phase,x,y);},

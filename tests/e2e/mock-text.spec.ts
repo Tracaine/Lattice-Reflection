@@ -632,3 +632,99 @@ test("new characters keep separate rigs, conversations and model assignments acr
     await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
   }
 });
+
+test("microphone draft and early speech survive the separate chat window",async()=>{
+  test.skip(process.platform!=="win32","Uses the installed Windows synthesizer.");
+  test.setTimeout(65000);
+  const {createServer}=await import("node:http");
+  let recordings=0;
+  const prompts:string[]=[];
+  const sentence="The first sentence arrives early and the avatar speaks before the rest.";
+  const server=createServer(async(req,res)=>{
+    const pieces:Buffer[]=[];
+    for await(const chunk of req)pieces.push(Buffer.from(chunk));
+    const data=Buffer.concat(pieces);
+    if(req.url==="/v1/audio/transcriptions"){
+      if(!/multipart\/form-data/.test(req.headers["content-type"]??"")||
+        !data.includes(Buffer.from("capture.wav"))||!data.includes(Buffer.from("RIFF"))){
+        res.writeHead(400).end();return;
+      }
+      recordings++;
+      res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({text:"A recognized test sentence"}));
+      return;
+    }
+    if(req.url!=="/v1/chat/completions"){res.writeHead(404).end();return;}
+    const input=JSON.parse(data.toString()).messages.at(-1)?.content as string;
+    prompts.push(input);
+    res.writeHead(200,{"Content-Type":"text/event-stream"});
+    const send=(content:string,finish=false)=>"data: "+JSON.stringify({choices:[{delta:{content},...(finish?{finish_reason:"stop"}:{})}]})+"\n\n";
+    if(prompts.length===1){
+      res.write(send(sentence+" "));
+      return; // No finished event yet. Speech must be active without this response completing.
+    }
+    res.end(send("The next reply is fresh, and the previous speech does not return.",true)+"data: [DONE]\n\n");
+  });
+  await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+  const endpoint=server.address();
+  if(!endpoint||typeof endpoint==="string")throw Error("No fixture endpoint.");
+  const dir=await mkdtemp(join(tmpdir(),"reflection-voice-loop-"));
+  const app=await electron.launch({
+    executablePath:process.env.REFLECTION_TEST_ELECTRON??requireDesktop("electron") as string,
+    args:[...args.filter(arg=>arg!=="--combined-preview"),"--use-fake-device-for-media-stream"],timeout:10000,
+    env:{...Object.fromEntries(Object.entries(process.env).filter((e):e is [string,string]=>e[1]!==undefined)),
+      OPEN_COMPANION_TEST_DATA:dir,OPENAI_SPEECH_API_KEY:"",OPENAI_TRANSCRIPTION_API_KEY:"",LM_STUDIO_API_KEY:""}
+  });
+  try{
+    const avatar=await app.firstWindow();
+    const open=async()=>{
+      const opened=app.waitForEvent("window");
+      await avatar.evaluate(()=>window.companionHost.hostAction("chat"));
+      return opened;
+    };
+    let chat=await open();
+    await chat.getByRole("button",{name:"Settings",exact:true}).click();
+    await chat.getByRole("combobox",{name:"Dialogue provider"}).selectOption("lmstudio");
+    await chat.getByLabel("Exact model ID").fill("voice-loop-fixture");
+    await chat.getByLabel("LM Studio port").fill(String(endpoint.port));
+    await chat.getByLabel("Speak replies with Windows voice (offline)").check();
+    await chat.getByLabel("Transcription service").selectOption("local");
+    await chat.getByLabel("Local transcription API base").fill(`http://127.0.0.1:${endpoint.port}/v1`);
+    await expect(chat.getByLabel("Send transcriptions automatically")).not.toBeChecked();
+    await chat.getByRole("button",{name:"Save character settings"}).click();
+    await expect(chat.getByText("lmstudio · voice-loop-fixture",{exact:true})).toBeVisible();
+    await chat.getByRole("button",{name:"Close settings"}).click();
+    await chat.getByRole("button",{name:"Enable voice",exact:true}).click();
+    await expect(chat.getByRole("button",{name:"Mute voice",exact:true})).toBeVisible();
+    await chat.getByRole("button",{name:"Start microphone",exact:true}).click();
+    await expect(chat.getByLabel("Microphone status")).toHaveText("Microphone recording");
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes("/chat.html"))?.close());
+    await expect.poll(()=>app.windows().length).toBe(1);
+    chat=await open();
+    await expect(chat.getByLabel("Microphone status")).toHaveText("Microphone recording");
+    await chat.getByRole("button",{name:"Finish recording",exact:true}).click();
+    const input=chat.getByRole("textbox",{name:"Message",exact:true});
+    await expect(input).toHaveValue("A recognized test sentence");
+    expect(recordings).toBe(1);expect(prompts).toHaveLength(0);
+    await input.fill("Edited transcript before send");
+    await input.press("Enter");
+    const early=chat.locator('[data-status="streaming"]').filter({hasText:sentence});
+    await expect(early).toBeVisible();
+    const canvas=avatar.locator("canvas");
+    await expect(canvas).toHaveAttribute("data-speaking","true",{timeout:18000});
+    await expect(early).toBeVisible();
+    await chat.getByRole("button",{name:"Stop",exact:true}).click();
+    await expect(canvas).toHaveAttribute("data-speaking","false");
+    await expect(chat.getByText("Interrupted",{exact:true})).toBeVisible();
+    await input.fill("Continue after interruption");
+    await input.press("Enter");
+    await expect(chat.getByText("The next reply is fresh, and the previous speech does not return.",{exact:true})).toBeVisible();
+    await expect(canvas).toHaveAttribute("data-speaking","true",{timeout:18000});
+    expect(prompts).toEqual(["Edited transcript before send","Continue after interruption"]);
+    expect(await readFile(join(dir,"preview-diagnostics.jsonl"),"utf8")).not.toContain("recognized test");
+  }finally{
+    await app.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+    await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  }
+});

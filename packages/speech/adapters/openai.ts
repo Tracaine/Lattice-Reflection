@@ -20,8 +20,8 @@ function pcmWav(pcm:ArrayBuffer) {
 function problem(message:string):PublicError {
   return { code:"dependency_failed",message,retryable:true,diagnosticId:randomUUID() };
 }
-export function openAISpeech({key,voice,transport=fetch,timeoutMs=45000}:{
-  key:string; voice:string; transport?:typeof fetch; timeoutMs?:number;
+export function openAISpeech({key,voice,transport=fetch,timeoutMs=45000,transcriptionUrl=api+"transcriptions",transcriptionModel="gpt-4o-mini-transcribe"}:{
+  key:string; voice:string; transport?:typeof fetch; timeoutMs?:number; transcriptionUrl?:string; transcriptionModel?:string;
 }):SpeechProvider {
   const headers={Authorization:"Bearer "+key};
   return {
@@ -70,11 +70,11 @@ export function openAISpeech({key,voice,transport=fetch,timeoutMs=45000}:{
       if(input.sampleRate!==24000||input.channels!==1)throw Error("Unexpected microphone audio format.");
       const signal=AbortSignal.any([stop,AbortSignal.timeout(timeoutMs)]);
       const form=new FormData();
-      form.append("model","gpt-4o-mini-transcribe");
+      form.append("model",transcriptionModel);
       form.append("file",new Blob([pcmWav(input.pcm)],{type:"audio/wav"}),"capture.wav");
       if(input.language)form.append("language",input.language);
       signal.throwIfAborted();
-      const response=await transport(api+"transcriptions",{method:"POST",redirect:"error",signal,headers,body:form});
+      const response=await transport(transcriptionUrl,{method:"POST",redirect:"error",signal,headers:key?headers:{},body:form});
       if(!response.ok||!response.body)throw Error("Transcription provider HTTP "+response.status+".");
       const reader=response.body.getReader(); const decoder=new TextDecoder(); let text="",bytes=0;
       try {

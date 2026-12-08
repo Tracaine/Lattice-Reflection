@@ -23,6 +23,8 @@ export class DialogueAudio {
   private serial=0;
   private timer=0;
   face:Face=neutralFace;
+  private queue:Array<{pcm:ArrayBuffer;lane:Lane;label:string;done:()=>void}>=[];
+  private playingQueue=false;
   private level=0.72;
   private muted=false;
   constructor(private readonly show:(status:string)=>void, private readonly log:(code:string)=>void=()=>{}) {}
@@ -41,6 +43,10 @@ export class DialogueAudio {
     this.log(muted?"muted":level===0?"gain_zero":"gain_changed");
   }
   stop(clear=true){
+    this.queue.length=0;this.playingQueue=false;
+    this.stopPlayback(clear);
+  }
+  private stopPlayback(clear=true){
     this.serial++;
     this.node?.dispose(); this.node=undefined; this.face=neutralFace;
     clearTimeout(this.timer);
@@ -48,13 +54,26 @@ export class DialogueAudio {
     if(clear)this.log("stopped");
   }
   close(){this.stop(false);if(this.context&&this.context.state!=="closed")void this.context.close().catch(()=>{});}
-  async play(pcm:ArrayBuffer,lane:Lane, diagnosticLabel:string, fixture=false){
-    this.stop(false);
+  enqueue(pcm:ArrayBuffer,lane:Lane,label:string,done:()=>void){
+    if(this.queue.length>=2){done();return;}
+    this.queue.push({pcm,lane,label,done});this.advance();
+  }
+  private advance(){
+    if(this.playingQueue)return;
+    const item=this.queue.shift();
+    if(!item)return;
+    this.playingQueue=true;
+    void this.play(item.pcm,item.lane,item.label,false,()=>{
+      this.playingQueue=false;item.done();this.advance();
+    });
+  }
+  async play(pcm:ArrayBuffer,lane:Lane, diagnosticLabel:string, fixture=false,done:()=>void=()=>{}){
+    this.stopPlayback(false);
     const serial=this.serial;
     const context=this.context;
-    if(!context||context.state!=="running") {this.log("context_not_running");this.show("Click Enable voice to hear replies.");return;}
-    if(this.muted||this.level===0){this.log(this.muted?"playback_muted":"gain_zero");return;}
-    if(!pcm.byteLength||pcm.byteLength%2){this.log("invalid_pcm");this.show("Invalid speech audio.");return;}
+    if(!context||context.state!=="running") {this.log("context_not_running");this.show("Click Enable voice to hear replies.");done();return;}
+    if(this.muted||this.level===0){this.log(this.muted?"playback_muted":"gain_zero");done();return;}
+    if(!pcm.byteLength||pcm.byteLength%2){this.log("invalid_pcm");this.show("Invalid speech audio.");done();return;}
     let offset=0,chunk=0,ended=false,previous=0,weight=0;
     const total=pcm.byteLength/2;
     try {
@@ -62,7 +81,7 @@ export class DialogueAudio {
         if(serial!==this.serial)return;
         if(report.state==="completed"||report.state==="failed"||report.state==="cancelled"){
           this.log(report.state==="failed"?"playback_failed":report.state==="completed"?"playback_completed":"playback_cancelled");
-          this.stop(false);this.show(report.error?.message??(report.state==="completed"?"Voice ready":"Voice stopped"));return;
+          this.stopPlayback(false);this.show(report.error?.message??(report.state==="completed"?"Voice ready":"Voice stopped"));done();return;
         }
         if((report.state==="playing"||report.state==="draining")&&!this.muted){
           const target=fixture?fixtureMouthWeight(report.playedSamples):estimateFace(pcm,report.playedSamples).weight;
@@ -85,7 +104,7 @@ export class DialogueAudio {
       node.volume(this.muted,this.level);
       if(!node.start(lane))throw new Error("Could not start playback.");
       this.log("playback_started");
-      this.timer=window.setTimeout(()=>{if(serial===this.serial){this.log("playback_stalled");this.stop(false);this.show("Audio playback stalled.");}},Math.ceil(total/24)+10000);
-    }catch{if(serial===this.serial){this.log("playback_setup_failed");this.stop(false);this.show("Audio playback unavailable. The reply is saved in chat.");}}
+      this.timer=window.setTimeout(()=>{if(serial===this.serial){this.log("playback_stalled");this.stopPlayback(false);this.show("Audio playback stalled.");done();}},Math.ceil(total/24)+10000);
+    }catch{if(serial===this.serial){this.log("playback_setup_failed");this.stopPlayback(false);this.show("Audio playback unavailable. The reply is saved in chat.");done();}}
   }
 }

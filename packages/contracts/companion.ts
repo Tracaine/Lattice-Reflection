@@ -54,6 +54,7 @@ export interface EventBodies {
   "visual.desired": DesiredVisual;
   "character.ready": { characterId: Id; avatarId: Id; capabilities: AvatarCapabilities };
   "capture.status": { captureId: Id; state: "recording" | "transcribing" | "completed" | "cancelled" | "failed"; transcript: string | null; error: PublicError | null };
+  "memory.diagnostic": { injectedCount: number | null; silentCount: number | null; historyCount: number | null };
   "system.problem": PublicError;
   "system.heartbeat": { monotonicMs: number };
 }

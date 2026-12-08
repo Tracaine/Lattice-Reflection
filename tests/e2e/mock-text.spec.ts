@@ -728,3 +728,105 @@ test("microphone draft and early speech survive the separate chat window",async(
     await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
   }
 });
+
+test("Sanctuary SSE uses edited broker history and stops one speech stream",async()=>{
+  test.skip(process.platform!=="win32","Exercises the Windows speech pipeline.");
+  test.setTimeout(65000);
+  const {createServer}=await import("node:http");
+  type Request={message:string;user_id:string;session_id:string;message_history:{role:string;content:string}[]};
+  const requests:Request[]=[];
+  let cancelled=false;
+  const firstReply="This is the first Sanctuary fixture sentence, spoken before the stream ends.";
+  const server=createServer(async(req,res)=>{
+    if(req.method!=="POST"||req.url!=="/chat/stream"){res.writeHead(404).end();return;}
+    const chunks:Buffer[]=[];
+    for await(const chunk of req)chunks.push(Buffer.from(chunk));
+    const input=JSON.parse(Buffer.concat(chunks).toString()) as Request;
+    requests.push(input);
+    res.writeHead(200,{"Content-Type":"text/event-stream"});
+    res.write("data: "+JSON.stringify({type:"memory_debug",injected_count:2,silent_count:1,
+      recent_history_count:input.message_history.length,system_prompt:"Fixture private instructions"})+"\n\n");
+    if(requests.length===1){
+      res.on("close",()=>{cancelled=true;});
+      res.write("data: "+JSON.stringify({text:firstReply+" "})+"\n\n");
+      return;
+    }
+    res.end("data: "+JSON.stringify({text:"Fixture reply to "+input.message+"."})+"\n\ndata: [DONE]\n\n");
+  });
+  await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+  const endpoint=server.address();
+  if(!endpoint||typeof endpoint==="string")throw Error("No Sanctuary fixture endpoint.");
+  const dir=await mkdtemp(join(tmpdir(),"reflection-sanctuary-"));
+  const launch=()=>electron.launch({
+    executablePath:process.env.REFLECTION_TEST_ELECTRON??requireDesktop("electron") as string,
+    args:args.filter(arg=>arg!=="--combined-preview"),timeout:10000,
+    env:{...Object.fromEntries(Object.entries(process.env).filter((e):e is [string,string]=>e[1]!==undefined)),
+      OPEN_COMPANION_TEST_DATA:dir,OPENAI_SPEECH_API_KEY:""},
+  });
+  let app=await launch();
+  try{
+    let avatar=await app.firstWindow();
+    const open=async()=>{
+      const opened=app.waitForEvent("window");
+      await avatar.evaluate(()=>window.companionHost.hostAction("chat"));
+      return opened;
+    };
+    let chat=await open();
+    await chat.getByRole("button",{name:"Settings",exact:true}).click();
+    await chat.getByText("Sanctuary backend",{exact:true}).click();
+    await chat.getByLabel("Sanctuary server base").fill(`http://127.0.0.1:${endpoint.port}`);
+    await chat.getByLabel("Sanctuary user ID").fill("fixture-companion");
+    await chat.getByRole("button",{name:"Save Sanctuary binding"}).click();
+    await expect(chat.getByText("Bound to Aster.",{exact:true})).toBeVisible();
+    await chat.getByRole("combobox",{name:"Dialogue provider"}).selectOption("sanctuary");
+    await chat.getByLabel("Speak replies with Windows voice (offline)").check();
+    await chat.getByRole("button",{name:"Save character settings"}).click();
+    await expect(chat.getByText("Sanctuary orchestration",{exact:true}).and(chat.locator("p"))).toBeVisible();
+    await chat.getByRole("button",{name:"Close settings"}).click();
+    await chat.getByRole("button",{name:"Enable voice",exact:true}).click();
+    const submit=async(message:string)=>{
+      const textbox=chat.getByRole("textbox",{name:"Message",exact:true});
+      await textbox.fill(message);await textbox.press("Enter");
+    };
+    const sessionId=await chat.getByRole("combobox",{name:"Saved conversations"}).inputValue();
+    await submit("First turn");
+    const early=chat.locator('[data-status="streaming"]').filter({hasText:firstReply});
+    await expect(early).toBeVisible();
+    await expect(avatar.locator("canvas")).toHaveAttribute("data-speaking","true",{timeout:18000});
+    expect(requests).toEqual([{message:"First turn",user_id:"fixture-companion",session_id:sessionId,message_history:[]}]);
+    await chat.getByRole("button",{name:"Stop",exact:true}).click();
+    await expect(chat.getByText("Interrupted",{exact:true})).toBeVisible();
+    await expect(avatar.locator("canvas")).toHaveAttribute("data-speaking","false");
+    await expect.poll(()=>cancelled).toBe(true);
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith("/chat.html"))?.close());
+    await expect.poll(()=>app.windows().length).toBe(1);
+    chat=await open();
+    await expect(chat.getByText(firstReply,{exact:true})).toBeVisible();
+    expect(requests).toHaveLength(1);
+    await expect(avatar.locator("canvas")).toHaveAttribute("data-speaking","false");
+    await submit("Superseded tail");
+    await expect(chat.getByText("Fixture reply to Superseded tail.",{exact:true})).toBeVisible();
+    const first=chat.locator('[data-role="user"]').filter({hasText:"First turn"});
+    await first.getByRole("button",{name:"Edit message",exact:true}).click();
+    await chat.getByRole("textbox",{name:"Edit message text"}).fill("Edited turn");
+    await chat.getByRole("button",{name:"Save and regenerate",exact:true}).click();
+    await expect(chat.getByText("Fixture reply to Edited turn.",{exact:true})).toBeVisible();
+    expect(requests[2]).toEqual({message:"Edited turn",user_id:"fixture-companion",session_id:sessionId,message_history:[]});
+    await app.close();
+    app=await launch();avatar=await app.firstWindow();chat=await open();
+    await expect(chat.getByText("Fixture reply to Edited turn.",{exact:true})).toBeVisible();
+    expect(requests).toHaveLength(3);
+    await submit("After restart");
+    await expect(chat.getByText("Fixture reply to After restart.",{exact:true})).toBeVisible();
+    expect(requests[3]).toEqual({message:"After restart",user_id:"fixture-companion",session_id:sessionId,message_history:[
+      {role:"user",content:"Edited turn"},{role:"assistant",content:"Fixture reply to Edited turn."},
+    ]});
+    expect(requests).toHaveLength(4);
+    expect(await readFile(join(dir,"preview-diagnostics.jsonl"),"utf8")).not.toMatch(/Fixture private instructions|Edited turn|fixture-companion/);
+  }finally{
+    await app.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+    await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  }
+});

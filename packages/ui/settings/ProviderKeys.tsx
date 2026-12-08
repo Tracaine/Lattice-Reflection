@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import type { CredentialReply, CredentialStatus, ProviderSlot } from "../../contracts/credentials";
 
-const labels:Record<ProviderSlot,string>={openai:"OpenAI dialogue",openrouter:"OpenRouter dialogue",lmstudio:"LM Studio (optional)",compatible:"Compatible endpoint",speech:"OpenAI voice output",transcription:"OpenAI microphone transcription"};
+const labels:Record<ProviderSlot,string>={openai:"OpenAI dialogue",openrouter:"OpenRouter dialogue",lmstudio:"LM Studio (optional)",compatible:"Compatible endpoint",sanctuary:"Sanctuary backend (optional)",speech:"OpenAI voice output",transcription:"OpenAI microphone transcription"};
 type CredentialCommand=(op:"status"|"save"|"remove",slot?:ProviderSlot,value?:string,scope?:string)=>Promise<CredentialReply>;
 export function ProviderKeys({command,disabled,endpoints}:{command:CredentialCommand; disabled:boolean;endpoints?:Partial<Record<ProviderSlot,string>>}) {
   const [open,setOpen]=useState(false);

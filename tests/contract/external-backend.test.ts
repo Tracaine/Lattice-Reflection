@@ -27,7 +27,7 @@ describe("external session port",()=>{
   it("uses the mapped IDs and withholds local memory with external ownership",async()=>{
     const f=runFixture("normal",{external:true,voice:true});
     const events=await f.read();
-    expect(f.received).toEqual([{requestId:"message",identity:{character:"mapped-character",conversation:"mapped-chat",peer:"mapped-peer"},text:"My message",context:null}]);
+    expect(f.received).toEqual([{requestId:"message",identity:{character:"mapped-character",conversation:"mapped-chat",peer:"mapped-peer"},text:"My message",context:null,history:[]}]);
     expect(events.map(e=>e.kind)).toEqual(["response.started","text.delta","audio","audio","response.finished"]);
   });
   it("passes allowed companion context and discards mis-scoped events",async()=>{

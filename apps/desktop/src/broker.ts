@@ -7,6 +7,7 @@ import type { SeedConfiguration } from "../../../packages/contracts/management";
 import type { Welcome } from "../../../packages/contracts/companion";
 import { CompanionStore, StorageConflict } from "../../../packages/storage";
 import { directBackend, mockRoute } from "../../../packages/inference/adapters/compatible";
+import { sanctuaryBackend, sanctuaryBaseUrl } from "../../../packages/session-backends/external/sanctuary";
 import { builtinMock } from "../../../packages/session-backends/builtin";
 import { speakWindows } from "../../../packages/speech/adapters/windows";
 import { openAISpeech } from "../../../packages/speech/adapters/openai";
@@ -38,7 +39,7 @@ const logPath = join(dirname(path), "preview-diagnostics.jsonl");
 previewLog(logPath, "broker.started");
 const resolved = resolvePreviewRoute(config, mockRoute, 1, profile.id, channel.id);
 const routeSchema = z.strictObject({
-  kind:z.enum(["mock","openai","openrouter","lmstudio","compatible"]), model:z.string().trim().max(200),
+  kind:z.enum(["mock","openai","openrouter","lmstudio","compatible","sanctuary"]), model:z.string().trim().max(200),
   port:z.number().int().min(1).max(65535), buffered:z.boolean(), speech:z.boolean(), localVoice:z.boolean().optional(), voice:z.string().regex(/^[a-z0-9_-]{1,80}$/i),
   maxOutputTokens:z.number().int().min(1).max(32768).optional(),contextWindowTokens:z.number().int().min(512).max(262144).optional(),
   historyMessages:z.number().int().min(0).max(98).optional(),temperature:z.number().min(0).max(2).optional(),
@@ -58,6 +59,8 @@ const op = z.discriminatedUnion("op", [
   z.strictObject({op:z.literal("visual.simulate"), event:z.enum(["connected","incoming","reply_processing","reply_sent"])}),
   z.strictObject({op:z.literal("select"), characterId:id}),
   z.strictObject({op:z.literal("character.create"),name:z.string().trim().min(1).max(80)}),
+  z.strictObject({op:z.literal("sanctuary.put"),characterId:id,expectedRevision:z.number().int().min(0),
+    baseUrl:z.string().max(512),bearer:z.boolean(),userId:z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}$/)}),
   z.strictObject({op:z.literal("connection.put"),slot:z.enum(["lmstudio","compatible"]),
     expectedRevision:z.number().int().min(0),baseUrl:z.string().max(512),bearer:z.boolean()}),
   z.strictObject({op:z.literal("conversations.search"), characterId:id, query:z.string().max(200)}),
@@ -107,12 +110,19 @@ const session = new MockSession(store, {
   if (message.kind === "system.problem") previewLog(logPath, "dialogue.failed", message.body.code, message.body.diagnosticId);
   broadcast(message);
   replySpeech.accept(message);
+  if(message.kind==="memory.diagnostic")previewLog(logPath,"sanctuary.memory","counts_received");
   if(message.kind==="turn.finished")management();
 }, id => {
   const settings=routeFor(id);
+  if(settings.kind==="sanctuary"){
+    const connection=store.sanctuary();
+    if(!connection||connection.characterId!==id)throw new RouteConfigurationError("missing_route","Bind this character under Sanctuary backend before sending.");
+    return {backend:sanctuaryBackend(connection,connection.bearer?()=>providerKey("sanctuary",connection.baseUrl):undefined),
+      externalConnection:{id:"sanctuary",revision:connection.revision}};
+  }
   const configured=store.listConnections().find(connection=>connection.slot===settings.kind);
   if(settings.kind==="compatible"&&!configured)throw new RouteConfigurationError("missing_route","Save the compatible API base under Provider connections.");
-  const route={...settings,...configured?{baseUrl:configured.baseUrl,bearer:configured.bearer}:{}};
+  const route={...settings,kind:settings.kind,...configured?{baseUrl:configured.baseUrl,bearer:configured.bearer}:{}};
   const selected=resolvePreviewRoute(config,route,store.getProfile(id).revision,id,channel.id,configured?.revision);
   const kind=settings.kind;
   if(kind==="mock")return {backend:builtinMock(selected),selection:selected,historyMessages:settings.historyMessages??20};
@@ -149,7 +159,7 @@ let media: {id:string;controller:AbortController} | null = null;
 const mediaCancel = () => { media?.controller.abort(); media = null; };
 const management = () => {
   const selected = session.selected;
-  broadcast({ type:"desktop.state", profiles: store.listProfiles(),connections:store.listConnections(),
+  broadcast({ type:"desktop.state", profiles: store.listProfiles(),connections:store.listConnections(),sanctuary:store.sanctuary(),
     settings:routeFor(selected), memories:store.memories(selected), selected,
     conversationId:session.conversationId,conversations:store.listConversations(selected) });
 };
@@ -176,6 +186,19 @@ const manage = async (value:unknown, post:(value:unknown)=>void, surface:string,
     session.select(scopeFor(created.profile.id,created.conversationId),management);
     previewLog(logPath,"character.changed","created");
     return;
+  }
+  if(cmd.op==="sanctuary.put"){
+    if(cmd.characterId!==current.characterId||session.running){
+      post({type:"desktop.error",message:"Select this character and stop the active reply before changing Sanctuary."});return;
+    }
+    try {
+      store.saveSanctuary(cmd.expectedRevision,{characterId:cmd.characterId,userId:cmd.userId,
+        baseUrl:sanctuaryBaseUrl(cmd.baseUrl),bearer:cmd.bearer});
+    }catch(error){
+      post({type:"desktop.error",message:error instanceof Error&&!(error as NodeJS.ErrnoException).code?error.message:"Could not save the Sanctuary binding."});return;
+    }
+    previewLog(logPath,"provider.configured","sanctuary");
+    management();return;
   }
   if(cmd.op==="connection.put"){
     try {
@@ -223,8 +246,11 @@ const manage = async (value:unknown, post:(value:unknown)=>void, surface:string,
     return;
   }
   if (cmd.op === "profile") {
-    if (cmd.settings.kind!=="mock" && !cmd.settings.model) {post({type:"desktop.error",message:"Enter an exact model ID."});return;}
-    if((cmd.settings.maxOutputTokens??1024)>=(cmd.settings.contextWindowTokens??8192)){
+    if (cmd.settings.kind==="sanctuary" && store.sanctuary()?.characterId!==cmd.characterId) {
+      post({type:"desktop.error",message:"Bind this character under Sanctuary backend first."});return;
+    }
+    if (cmd.settings.kind!=="mock" && cmd.settings.kind!=="sanctuary" && !cmd.settings.model) {post({type:"desktop.error",message:"Enter an exact model ID."});return;}
+    if(cmd.settings.kind!=="sanctuary"&&(cmd.settings.maxOutputTokens??1024)>=(cmd.settings.contextWindowTokens??8192)){
       post({type:"desktop.error",message:"Output limit must be smaller than the context window."});return;
     }
     if(cmd.settings.transcription==="local"){

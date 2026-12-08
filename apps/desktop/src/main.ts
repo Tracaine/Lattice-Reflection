@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { ProviderVault } from "./vault";
+import { sanctuaryBaseUrl } from "../../../packages/session-backends/external/sanctuary";
 import { compatibleBaseUrl } from "../../../packages/inference/adapters/compatible/url";
 import type { MicrophoneState } from "../../../packages/contracts/desktop-voice";
 import { isProviderSlot } from "../../../packages/contracts/credentials";
@@ -133,9 +134,9 @@ else void app.whenReady().then(() => {
         if(typeof value!=="string" || !/^[!-~]{1,4096}$/.test(value))
           return {error:"Enter a key without spaces."};
         if(!(await vault.status()).available)return {error:"OS-protected storage is unavailable. Use a launch environment variable instead."};
-        const address=(slot==="lmstudio"||slot==="compatible")&&typeof scope==="string" ?
+        const address=slot==="sanctuary"&&typeof scope==="string"?sanctuaryBaseUrl(scope):(slot==="lmstudio"||slot==="compatible")&&typeof scope==="string" ?
           compatibleBaseUrl(scope,slot==="lmstudio") : undefined;
-        if(slot==="compatible"&&!address)return {error:"Save the compatible endpoint under Provider connections first."};
+        if((slot==="compatible"||slot==="sanctuary")&&!address)return {error:"Save the connection endpoint before adding its key."};
         await vault.save(slot,value,address);
         return {status:await vault.status(),message:"Provider key saved in Windows-protected storage."};
       }

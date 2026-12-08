@@ -19,15 +19,19 @@ export interface BackendConnection {
   auth: { kind: "none" } | { kind: "bearer"; secretRef: Id };
   capabilities: BackendCapabilities;
 }
+export type BackendHistory = Array<{ role: "user" | "assistant"; text: string; partial: boolean }>;
 export interface BackendTurnRequest {
   scope: Scope;
   input: { messageId: Id; text: string };
-  context: null | { instructions: string; memories: Array<{ id: Id; text: string }>; history: Array<{ role: "user" | "assistant"; text: string; partial: boolean }> };
+  context: null | { instructions: string; memories: Array<{ id: Id; text: string }>; history: BackendHistory };
+  /** Canonical, unexpanded prior history for external orchestration. */
+  history?: BackendHistory;
   // context=null when contextOwner=external. No provider credentials or renderer epochs here.
 }
 export type BackendEvent =
   | { kind: "response.started"; externalResponseId: string | null }
   | { kind: "text.delta"; index: number; text: string }
+  | { kind: "memory.diagnostic"; injectedCount: number | null; silentCount: number | null; historyCount: number | null }
   | { kind: "audio"; event: SpeechProviderEvent }
   | { kind: "visual.suggestion"; suggestionId: Id; activity: Activity | null; emotion: ExpressionName | null; ttlMs: number }
   | { kind: "response.finished"; outcome: "completed" | "limited" | "filtered" }

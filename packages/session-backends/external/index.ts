@@ -7,12 +7,14 @@ export type OpenExternal = (input:{
   identity:ExternalIdentity;
   text:string;
   context:BackendTurnRequest["context"];
+  history:NonNullable<BackendTurnRequest["history"]>;
 },signal:AbortSignal) => AsyncIterable<unknown>;
 type Settings = {
   capabilities:BackendCapabilities;
   identify:(request:BackendTurnRequest["scope"])=>ExternalIdentity;
   open:OpenExternal;
   timeoutMs?:number;
+  failureMessage?:(reason:unknown)=>string;
 };
 class ExternalProtocolError extends Error {}
 const terminal=(message:string):BackendEvent => ({
@@ -20,7 +22,7 @@ const terminal=(message:string):BackendEvent => ({
 });
 /** No vendor wire assumptions here. The configured transport must map its events to the
  * fixture's bounded envelope. This adapter never reconnects or submits a turn twice. */
-export function externalSession({capabilities,identify,open,timeoutMs=120000}:Settings):SessionBackend {
+export function externalSession({capabilities,identify,open,timeoutMs=120000,failureMessage}:Settings):SessionBackend {
   const negotiated=Object.freeze({...capabilities});
   return {
     capabilities:()=>({...negotiated}),
@@ -33,7 +35,7 @@ export function externalSession({capabilities,identify,open,timeoutMs=120000}:Se
       let index=0,bytes=0,chars=0,audioEnded=false,started=false,frames=0;
       try{
         const stream=open({requestId,identity,text:request.input.text,
-          context:negotiated.contextOwner==="external"?null:request.context},signal);
+          context:negotiated.contextOwner==="external"?null:request.context,history:request.history??[]},signal);
         for await(const raw of stream){
           signal.throwIfAborted();
           if(++frames>10000)throw new ExternalProtocolError("Too many external response events.");
@@ -45,13 +47,16 @@ export function externalSession({capabilities,identify,open,timeoutMs=120000}:Se
             if(typeof r.responseId!=="string"||r.responseId.length>128)throw new ExternalProtocolError("Invalid external response identifier.");
             started=true;yield {kind:"response.started",externalResponseId:r.responseId};continue;
           }
-          if(r.kind==="failed"){yield terminal("External session could not complete this turn.");return;}
+          if(r.kind==="failed"){yield terminal(failureMessage?.(r.reason)??"External session could not complete this turn.");return;}
           if(r.kind==="cancelled"){yield {kind:"response.cancelled"};return;}
           if(!started)throw new ExternalProtocolError("External response did not start.");
           if(r.kind==="text"){
             if(!negotiated.text||r.index!==index||typeof r.value!=="string"||!r.value.length||
                !r.value.isWellFormed()||(chars+=r.value.length)>32768)throw new ExternalProtocolError("External text is out of order or too large.");
             yield {kind:"text.delta",index:index++,text:r.value};
+          }else if(r.kind==="memory"&&negotiated.contextOwner==="external"){
+            const number=(value:unknown)=>Number.isSafeInteger(value)&&Number(value)>=0&&Number(value)<=1_000_000?Number(value):null;
+            yield {kind:"memory.diagnostic",injectedCount:number(r.injectedCount),silentCount:number(r.silentCount),historyCount:number(r.historyCount)};
           }else if(r.kind==="pcm"){
             const pcm=r.value;
             if(negotiated.audio!=="pcm24_mono"||audioEnded||!(pcm instanceof ArrayBuffer)||!pcm.byteLength||

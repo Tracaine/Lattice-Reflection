@@ -12,11 +12,13 @@ import { DialogueAudio, neutralFace, hasMockUtterance, mockSpeech } from "../../
 import { Stage, type StageHandle } from "../stage/Stage";
 import { AudioDiagnostic } from "../stage/AudioDiagnostic";
 
-type Settings = {kind:"mock"|"openai"|"openrouter"|"lmstudio"|"compatible";model:string;port:number;buffered:boolean;speech:boolean;localVoice?:boolean;voice:string;maxOutputTokens?:number;contextWindowTokens?:number;historyMessages?:number;temperature?:number;transcription?:"off"|"openai"|"local";sttBase?:string;sttModel?:string;micDevice?:string;autoSendVoice?:boolean};
+type Settings = {kind:"mock"|"openai"|"openrouter"|"lmstudio"|"compatible"|"sanctuary";model:string;port:number;buffered:boolean;speech:boolean;localVoice?:boolean;voice:string;maxOutputTokens?:number;contextWindowTokens?:number;historyMessages?:number;temperature?:number;transcription?:"off"|"openai"|"local";sttBase?:string;sttModel?:string;micDevice?:string;autoSendVoice?:boolean};
 type SavedConversation = {id:string;title:string;archived:boolean};
 type ArchivedMessage = {cursor:number;editId:string;messageId:string;role:"user"|"assistant";text:string;revision:number;archivedAtMs:number};
 type SavedConnection = {slot:"lmstudio"|"compatible";baseUrl:string;bearer:boolean;revision:number};
-type DesktopState = {connections:SavedConnection[];conversationId:string;conversations:SavedConversation[];type:"desktop.state";profiles:CharacterProfile[];selected:string;settings:Settings;memories:Array<{id:string;text:string}>};
+type SanctuaryBinding = {characterId:string;userId:string;baseUrl:string;bearer:boolean;revision:number};
+type MemoryDiagnostic = Extract<CompanionEvent,{kind:"memory.diagnostic"}>["body"];
+type DesktopState = {connections:SavedConnection[];sanctuary:SanctuaryBinding|null;conversationId:string;conversations:SavedConversation[];type:"desktop.state";profiles:CharacterProfile[];selected:string;settings:Settings;memories:Array<{id:string;text:string}>};
 type Wire = { port: MessagePort; welcome: Welcome; snapshot: Snapshot };
 type AvatarResult = {bytes?:ArrayBuffer|null;error?:string;cancelled?:boolean;token?:string};
 declare global {
@@ -42,7 +44,7 @@ declare global {
 }
 
 
-function DialogueFields({settings}:{settings:Settings}) {
+function DialogueFields({settings,bound}:{settings:Settings;bound:boolean}) {
   const [provider,setProvider]=useState(settings.kind==="openrouter"&&settings.model===OPENROUTER_FREE_MODEL
     ? OPENROUTER_FREE_PRESET : settings.kind);
   const [model,setModel]=useState(settings.model===OPENROUTER_FREE_MODEL?"":settings.model);
@@ -54,11 +56,14 @@ function DialogueFields({settings}:{settings:Settings}) {
       <option value={OPENROUTER_FREE_PRESET}>OpenRouter Free (development)</option>
       <option value="lmstudio">LM Studio (this PC)</option>
       <option value="compatible">Compatible endpoint</option>
+      <option value="sanctuary" disabled={!bound&&provider!=="sanctuary"}>Sanctuary orchestration</option>
       <option value="openai">OpenAI (custom model)</option>
       <option value="openrouter">OpenRouter (custom model)</option>
     </select>
-    <label>Exact model ID <input name="model" value={free?OPENROUTER_FREE_MODEL:model} readOnly={free}
+    <label hidden={provider==="sanctuary"}>Exact model ID <input name="model" value={free?OPENROUTER_FREE_MODEL:model} readOnly={free}
       onChange={e=>setModel(e.target.value)} maxLength={200}/></label>
+    {provider==="sanctuary"&&<p>Sanctuary chooses the model, persona, instructions and memories.
+      Reflection sends the active chat history and handles playback. The direct provider limits below do not apply.</p>}
     {free&&<p>This preset sends dialogue to OpenRouter and can use a different free model on each turn.
       It never tries a paid dialogue model. Paid speech, if enabled separately, is not included in this preset.</p>}
   </>;
@@ -85,6 +90,7 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
   const [confirmDelete,setConfirmDelete]=useState(false);
   const [editing,setEditing]=useState<string|null>(null);
   const revisionCommandId=useRef<string|null>(null);
+  const [memoryDiagnostic,setMemoryDiagnostic]=useState<MemoryDiagnostic|null>(null);
   const [newCharacter,setNewCharacter]=useState("");
   const [settingsOpen,setSettingsOpen]=useState(()=>location.search==="?settings=1");
   const settingsPanel=useRef<HTMLDetailsElement|null>(null);
@@ -201,7 +207,7 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
           if(presentation)cancelCapture();
           dictation.current=null;setDraft("");setHistory(null);setBefore(null);setOfferedDraft(null);
           if(!presentation){setRecording(false);setMic(blankMic);}
-          setEditing(null);setVersions(null);setVersionNext(null);setConfirmDelete(false);
+          setEditing(null);setVersions(null);setVersionNext(null);setConfirmDelete(false);setMemoryDiagnostic(null);
         }
         const changed=stateRef.current?.conversationId!==data.conversationId;
         stateRef.current=data;setState(data);
@@ -290,7 +296,9 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
         if(event.body.status==="accepted"){setEditing(null);setHistory(null);setVersions(null);setVersionNext(null);}
         else {setPending(false);setProblem(event.body.error?.message??"Could not revise this message.");}
       }
+      if(event.kind==="memory.diagnostic")setMemoryDiagnostic(event.body);
       if(event.kind==="turn.started"){
+        setMemoryDiagnostic(null);
         const {userMessage,assistantMessageId,turnId}=event.body;
         stopVoice();
         if(presentation&&(capture.current||dictation.current))cancelCapture();
@@ -584,6 +592,7 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
   </div>;
   const header = <header><h1>Open Companion</h1>
         <p>{state?.settings.kind==="mock"?"Offline mock conversation":
+          state?.settings.kind==="sanctuary"?"Sanctuary orchestration":
           state?.settings.kind==="openrouter"&&state.settings.model===OPENROUTER_FREE_MODEL?
             "OpenRouter Free · "+OPENROUTER_FREE_MODEL:`${state?.settings.kind??"Connecting"} · ${state?.settings.model??""}`}</p>
         {state&&<div className="character-picker"><label htmlFor="character-picker">Character</label> <select id="character-picker" value={state.selected} disabled={recording||importing} title="Switching characters stops the current reply." onChange={e=>{stopVoice();setProblem("");setProfileConflict("");manage({op:"select",characterId:e.target.value});}}>
@@ -642,6 +651,29 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
           })}
           <p>Enter the API base, without /chat/completions. Only loopback HTTP or HTTPS is allowed. LM Studio stays on this PC. Saving its shared connection replaces the old per-character port for new turns.</p>
         </details>
+        <details><summary>Sanctuary backend</summary>
+          <p>Bind one Reflection character to the existing Sanctuary companion. The exact user ID selects the
+            server's memory namespace. Changing the display name here does not change the server persona.</p>
+          {state.sanctuary&&<p>Bound to {state.profiles.find(p=>p.id===state.sanctuary?.characterId)?.name??"another character"}.</p>}
+          <form key={selected.id+"-sanctuary-"+(state.sanctuary?.revision??0)} onSubmit={e=>{
+            e.preventDefault();setProblem("");
+            const f=new FormData(e.currentTarget);
+            manage({op:"sanctuary.put",characterId:selected.id,expectedRevision:state.sanctuary?.revision??0,
+              baseUrl:String(f.get("sanctuaryBase")??""),userId:String(f.get("sanctuaryUser")??""),bearer:f.has("sanctuaryBearer")});
+          }}>
+            <label>Sanctuary server base <input name="sanctuaryBase" required maxLength={512}
+              defaultValue={state.sanctuary?.baseUrl??"http://localhost:8100"}/></label>
+            <label>Sanctuary user ID <input name="sanctuaryUser" required maxLength={128}
+              defaultValue={state.sanctuary?.characterId===selected.id?state.sanctuary.userId:""}/></label>
+            <label><input name="sanctuaryBearer" type="checkbox" defaultChecked={state.sanctuary?.bearer}/> Require saved Sanctuary bearer key</label>
+            <button disabled={pending||recording}>{state.sanctuary&&state.sanctuary.characterId!==selected.id?
+              "Move Sanctuary binding to "+selected.name:"Save Sanctuary binding"}</button>
+          </form>
+          <p>After binding, choose Sanctuary orchestration in Character settings. No request is made until you send a message.</p>
+          {memoryDiagnostic&&state.settings.kind==="sanctuary"&&<p role="status">Last Sanctuary memory report:
+            {" "}{memoryDiagnostic.injectedCount??"unknown"} injected, {memoryDiagnostic.silentCount??"unknown"} silent,
+            {" "}{memoryDiagnostic.historyCount??"unknown"} prior messages.</p>}
+        </details>
         <details ref={settingsPanel} open={settingsOpen} onToggle={e=>setSettingsOpen(e.currentTarget.open)}><summary>Character settings</summary>
           {!presentation&&<div className="row">
             <button disabled={pending||recording} onClick={()=>window.companionHost.hostAction("avatar.choose")}>Import VRM</button>
@@ -662,7 +694,7 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
             <label>Name <input name="name" defaultValue={selected.name} maxLength={80} required/></label>
             <label>Biography <textarea name="bio" defaultValue={selected.biography} maxLength={6000}/></label>
             <label>Conversation instructions <textarea name="instructions" defaultValue={selected.instructions} maxLength={12000}/></label>
-            <DialogueFields settings={state.settings}/>
+            <DialogueFields settings={state.settings} bound={state.sanctuary?.characterId===selected.id}/>
             {!connections.some(item=>item.slot==="lmstudio")&&
               <label>LM Studio port <input name="port" type="number" min="1" max="65535" defaultValue={state.settings.port} required/></label>}
             <label>Max output tokens <input name="output" type="number" min="1" max="32768" defaultValue={state.settings.maxOutputTokens??1024} required/></label>
@@ -695,9 +727,10 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
           </form>
         </details>
         <ProviderKeys disabled={pending||recording} command={window.companionHost.credentials}
-          endpoints={Object.fromEntries(connections.map(c=>[c.slot,c.baseUrl]))}/>
+          endpoints={{...Object.fromEntries(connections.map(c=>[c.slot,c.baseUrl])),...(state.sanctuary?{sanctuary:state.sanctuary.baseUrl}:{})}}/>
         <details><summary>Reviewed memories</summary>
-          <p>Private to this character. Only saved notes that match a new message are included as context.</p>
+          <p>{state.settings.kind==="sanctuary"?"These local notes are not sent to Sanctuary. The backend retrieves its own memories.":
+            "Private to this character. Only saved notes that match a new message are included as context."}</p>
           <form onSubmit={e=>{e.preventDefault();manage({op:"memory.put",id:editMemory??crypto.randomUUID(),text:memory});setMemory("");setEditMemory(null);}}>
             <label>Memory note <textarea maxLength={2000} value={memory} onChange={e=>setMemory(e.target.value)}/></label>
             <button disabled={!memory.trim()}>{editMemory?"Update note":"Save note"}</button>

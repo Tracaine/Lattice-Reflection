@@ -168,6 +168,7 @@ const eventSchema = z.discriminatedUnion("kind", [
     captureId: id, state: z.enum(["recording", "transcribing", "completed", "cancelled", "failed"]),
     transcript: text(16000).nullable(), error: error.nullable(),
   })),
+  event("memory.diagnostic", z.object({injectedCount:counter.max(1_000_000).nullable(), silentCount:counter.max(1_000_000).nullable(), historyCount:counter.max(1_000_000).nullable()})),
   event("system.problem", error),
   event("system.heartbeat", z.object({ monotonicMs: z.number().min(0) })),
 ]);

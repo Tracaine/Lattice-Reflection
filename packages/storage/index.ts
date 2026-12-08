@@ -11,6 +11,7 @@ type Submission = {
   source: "desktop_text" | "transcribed_voice"; text: string; frozenContext: JsonValue;
 };
 type HistoryRow = MessageView & { ordinal:number };
+export type SanctuaryConnection = {characterId:string;userId:string;baseUrl:string;bearer:boolean;revision:number};
 export type ConversationEntry = {id:string;title:string;archived:boolean};
 type Acceptance = { turnId: string; messageId: string; assistantMessageId: string };
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -33,6 +34,9 @@ export class CompanionStore {
       this.db.exec("PRAGMA synchronous = FULL");
       this.migrate();
       this.db.exec(`CREATE TABLE IF NOT EXISTS desktop_routes (characterId TEXT PRIMARY KEY REFERENCES characters(id), settings TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS desktop_sanctuary (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+          characterId TEXT NOT NULL REFERENCES characters(id), userId TEXT NOT NULL,
+          baseUrl TEXT NOT NULL, bearer INTEGER NOT NULL CHECK(bearer IN (0,1)), revision INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS desktop_memories (id TEXT PRIMARY KEY, characterId TEXT NOT NULL REFERENCES characters(id),
           text TEXT NOT NULL, updatedAtMs INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS desktop_memories_character ON desktop_memories(characterId,updatedAtMs DESC);`);
@@ -82,6 +86,23 @@ export class CompanionStore {
       this.db.prepare(`INSERT INTO desktop_connections VALUES (?,?,?,?)
         ON CONFLICT(slot) DO UPDATE SET revision=excluded.revision,baseUrl=excluded.baseUrl,bearer=excluded.bearer`)
         .run(slot,expectedRevision+1,baseUrl,bearer?1:0);
+    })();
+  }
+
+  sanctuary():SanctuaryConnection|null {
+    const row=this.db.prepare("SELECT characterId,userId,baseUrl,bearer,revision FROM desktop_sanctuary WHERE singleton=1").get();
+    return row?{characterId:String(row.characterId),userId:String(row.userId),baseUrl:String(row.baseUrl),
+      bearer:row.bearer===1,revision:Number(row.revision)}:null;
+  }
+
+  saveSanctuary(expectedRevision:number, connection:Omit<SanctuaryConnection,"revision">):void {
+    this.transaction(()=>{
+      if((this.sanctuary()?.revision??0)!==expectedRevision)throw new StorageConflict("Sanctuary settings changed. Reopen settings.");
+      this.getProfile(connection.characterId);
+      this.db.prepare(`INSERT INTO desktop_sanctuary VALUES (1,?,?,?,?,?)
+        ON CONFLICT(singleton) DO UPDATE SET characterId=excluded.characterId,userId=excluded.userId,
+          baseUrl=excluded.baseUrl,bearer=excluded.bearer,revision=excluded.revision`)
+        .run(connection.characterId,connection.userId,connection.baseUrl,connection.bearer?1:0,expectedRevision+1);
     })();
   }
 
@@ -379,6 +400,16 @@ export class CompanionStore {
     const row = this.db.prepare("SELECT * FROM messages WHERE turnId = ? AND role = 'assistant'").get(turnId);
     if (!row) throw new StorageConflict("Turn is unavailable");
     return row as unknown as MessageView & { conversationId: string };
+  }
+
+  priorMessages(characterId:string,conversationId:string,currentMessageId:string):Array<{role:"user"|"assistant";text:string;partial:boolean}> {
+    this.assertScope(characterId,conversationId);
+    return (this.db.prepare(`SELECT role,text,status FROM messages
+      WHERE conversationId=? AND ordinal < (SELECT ordinal FROM messages WHERE conversationId=? AND id=?)
+        AND NOT EXISTS(SELECT 1 FROM desktop_hidden_message h WHERE h.id=messages.id)
+      ORDER BY ordinal ASC`).all(conversationId,conversationId,currentMessageId) as unknown as
+        Array<{role:"user"|"assistant";text:string;status:string}>)
+      .map(row=>({role:row.role,text:row.text,partial:row.status!=="complete"}));
   }
 
   history(characterId: string, conversationId: string, limit = 50, beforeOrdinal = Number.MAX_SAFE_INTEGER): Array<MessageView & { ordinal: number }> {

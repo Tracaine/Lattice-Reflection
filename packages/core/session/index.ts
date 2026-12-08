@@ -110,7 +110,7 @@ export class MockSession {
     private scope: SessionScope,
     private readonly binding: ResolvedBinding,
     private readonly send: (event: CompanionEvent) => void,
-    private readonly pickBackend?: (characterId: string) => { backend: SessionBackend; modelId?: string; selection?: ResolvedBinding; historyMessages?:number },
+    private readonly pickBackend?: (characterId: string) => { backend: SessionBackend; modelId?: string; selection?: ResolvedBinding; historyMessages?:number; externalConnection?:{id:string;revision:number} },
     private readonly externalMedia?: (phase: {
       turnId:string; epoch:number; audio:import("../../contracts/avatar-speech").SpeechProviderEvent
     }) => void,
@@ -204,7 +204,10 @@ export class MockSession {
       const tokens = new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
       const relevant = memories.map(m => ({m, score: new Set((m.text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter(t => tokens.has(t))).size}))
         .filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,5).map(x=>x.m);
-      const frozenContext = { modelId: picked?.modelId ?? selection.profile.modelId, selectionId: selection.selectionId,
+      const frozenContext = picked?.externalConnection ? {
+        contextOwner: "external", connectionId: picked.externalConnection.id,
+        connectionRevision:picked.externalConnection.revision, profileRevision:profile.revision,
+      } : { modelId: picked?.modelId ?? selection.profile.modelId, selectionId: selection.selectionId,
         routeRevision: selection.sourceRouteRevision, routeId: selection.sourceRouteId,
         connectionRevision: selection.connection.revision,connectionId:selection.connection.id,
         maxOutputTokens:selection.parameters.maxOutputTokens,contextWindowTokens:selection.profile.capabilities.contextWindowTokens,
@@ -240,13 +243,15 @@ export class MockSession {
         const {ordinal:_,...user}=userMessage;
         this.emit("turn.started",{turnId,userMessage:user,assistantMessageId},turnId);
       }
-      const history=this.store.history(characterId,conversationId,Math.min(100,(picked?.historyMessages??20)+2));
+      const history=capabilities.contextOwner==="companion"
+        ? this.store.history(characterId,conversationId,Math.min(100,(picked?.historyMessages??20)+2)) : [];
       let offset = 0;
       let outcome: "completed" | "failed" | "cancelled" = "failed";
       let finishKind: "completed" | "limited" | "filtered" = "completed";
       for await (const event of backend.runTurn({
         scope: { characterId, conversationId, channelId, turnId },
         input: { messageId, text },
+        ...(capabilities.contextOwner==="external" ? {history:this.store.priorMessages(characterId,conversationId,messageId)} : {}),
         context: capabilities.contextOwner==="external" ? null : { instructions: profile.instructions, memories: relevant, history: history
           .filter(message => message.turnId !== turnId)
           .map(message => ({ role: message.role, text: message.text, partial: message.status !== "complete" })) },
@@ -260,6 +265,10 @@ export class MockSession {
           }, turnId);
           revision = updated.revision;
           offset = updated.text.length;
+        }
+        if(event.kind==="memory.diagnostic"){
+          const {kind:_,...counts}=event;
+          this.emit("memory.diagnostic",counts,turnId);
         }
         if(event.kind==="audio"&&capabilities.audio==="pcm24_mono") this.externalMedia?.({turnId,epoch:this.epoch,audio:event.event});
         if (event.kind === "response.finished") { outcome = "completed"; finishKind = event.outcome; }

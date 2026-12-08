@@ -1,4 +1,4 @@
-export const providerSlots = ["openai", "openrouter", "lmstudio", "compatible", "speech", "transcription"] as const;
+export const providerSlots = ["openai", "openrouter", "lmstudio", "compatible", "sanctuary", "speech", "transcription"] as const;
 export type ProviderSlot = typeof providerSlots[number];
 export function isProviderSlot(value: unknown): value is ProviderSlot {
   return typeof value === "string" && providerSlots.some(slot => slot === value);

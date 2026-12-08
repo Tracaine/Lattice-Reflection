@@ -360,7 +360,7 @@ export function Chat() {
           <p>Local simulation only. It won’t send a message or use a provider.</p>
           <div className="row">{(["phone","typing","dance","none"] as Activity[]).map(activity=>
             <button key={activity} disabled={!ready}
-              onClick={()=>command("visual.set_manual",{activity,durationMs:5000})}>{activity==="none"?"Clear pose":activity}</button>)}</div>
+              onClick={()=>command("visual.set_manual",{activity,durationMs:5000})}>{activity==="none"?"Clear pose":activity==="dance"?"Dance":activity}</button>)}</div>
           <div className="row">{([["connected","Channel connected"],["incoming","Incoming message"],["reply_processing","Reply processing"],["reply_sent","Reply sent"]] as const)
             .map(([event,label])=><button key={event} disabled={!ready} onClick={()=>manage({op:"visual.simulate",event})}>{label}</button>)}</div>
           <button disabled={!ready} onClick={()=>command("sync.request",{lastEventSeq:null})}>Resync session</button>

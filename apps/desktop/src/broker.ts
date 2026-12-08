@@ -30,7 +30,7 @@ config.characters.forEach((character, index) => {
   const id = `10000000-0000-4000-8000-${String(71 + index).padStart(12, "0")}`;
   store.seed(character,{id,channelId:channel.id,title:character.name});
 });
-const profile=config.characters.find(item=>item.id===store.lastCharacter())??firstProfile;
+const profile=store.listProfiles().find(item=>item.id===store.lastCharacter())??firstProfile;
 const conversationId=store.lastConversation(profile.id);
 if(!conversationId)throw new Error("Offline conversation seed incomplete");
 const logPath = join(dirname(path), "preview-diagnostics.jsonl");

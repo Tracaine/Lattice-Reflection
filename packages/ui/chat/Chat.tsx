@@ -22,6 +22,10 @@ declare global {
     openAvatarMenu():void;
     drag(phase:"start"|"move"|"end",x?:number,y?:number):void;
     setVoiceState(enabled:boolean):void;
+    setVoiceVolume(level:number):void;
+    getVoiceVolume():Promise<number>;
+    onVoiceVolume(listener:(level:number)=>void):()=>void;
+    audioLog(code:string):void;
     getVoiceState():Promise<boolean>;
     onVoiceState(listener:(enabled:boolean)=>void):()=>void;
     onHostAction(listener:(action:string)=>void):()=>void;
@@ -88,7 +92,7 @@ export function Chat({surface="combined"}:{surface?:"combined"|"avatar"|"chat"} 
   const capture=useRef<{stop:(submit:boolean)=>void}|null>(null);
   const audio=useRef<DialogueAudio|null>(null);
   const audioEnabled=useRef(false);
-  const request=useRef<{id:string;lane:Parameters<DialogueAudio["play"]>[1];controller:AbortController;local:boolean}|null>(null);
+  const request=useRef<{id:string;lane:Parameters<DialogueAudio["play"]>[1];controller:AbortController;local:boolean;test?:boolean}|null>(null);
   const dictation=useRef<string|null>(null);
   const lastTurn=useRef("");
   const transcript=useRef<HTMLOListElement>(null);
@@ -120,7 +124,9 @@ export function Chat({surface="combined"}:{surface?:"combined"|"avatar"|"chat"} 
       epoch:observedEpoch, characterId:w.snapshot.characterId, reportSeq:++reportSeq.current, body } satisfies RendererReport);
   }
   useEffect(()=>{
-    const player=presentation?new DialogueAudio(setVoiceStatus):null;
+    const player=presentation?new DialogueAudio(setVoiceStatus,code=>{
+      if(desktopAvatar)window.companionHost.audioLog(code);
+    }):null;
     audio.current=player;
     let port:MessagePort|undefined,welcome:Welcome|undefined,seq=0,disposed=false;
     const clientId=crypto.randomUUID();
@@ -135,7 +141,10 @@ export function Chat({surface="combined"}:{surface?:"combined"|"avatar"|"chat"} 
     };
     const desktopValue=(data:any)=>{
       if(data.type==="desktop.state"){
-        if(stateRef.current?.selected!==data.selected){capture.current?.stop(false);dictation.current=null;if (presentation) void asset(data.selected);setHistory(null);setBefore(null);setMemory("");setEditMemory(null);}
+        if(stateRef.current?.selected!==data.selected){
+          if(presentation)stopVoice();
+          capture.current?.stop(false);dictation.current=null;if (presentation) void asset(data.selected);setHistory(null);setBefore(null);setMemory("");setEditMemory(null);
+        }
         stateRef.current=data;setState(data);return true;
       }
       if(data.type==="desktop.profile.conflict"){setProfileConflict(data.message);return true;}
@@ -144,7 +153,7 @@ export function Chat({surface="combined"}:{surface?:"combined"|"avatar"|"chat"} 
       if(data.type==="desktop.pcm"){
         const current=request.current;
         if(current&&current.id===data.requestId&&data.pcm instanceof ArrayBuffer)
-          void player?.play(data.pcm,current.lane,current.local ? "Speaking · Windows voice" : "Speaking · audio-timed mouth movement");
+          void player?.play(data.pcm,current.lane,current.test?"Speaking · Windows voice test":current.local ? "Speaking · Windows voice" : "Speaking · audio-timed mouth movement");
         return true;
       }
       if(data.type==="desktop.transcript"){
@@ -252,12 +261,22 @@ export function Chat({surface="combined"}:{surface?:"combined"|"avatar"|"chat"} 
     if(surface==="avatar")return unsubscribe;
     let live=true;
     const off=window.companionHost.onVoiceState(setAudioOn);
+    const offVolume=window.companionHost.onVoiceVolume(setVolume);
     void window.companionHost.getVoiceState().then(value=>{if(live)setAudioOn(value);}).catch(()=>{});
-    return()=>{live=false;off();unsubscribe();};
+    void window.companionHost.getVoiceVolume().then(value=>{if(live)setVolume(value);}).catch(()=>{});
+    return()=>{live=false;off();offVolume();unsubscribe();};
   },[surface]);
   useEffect(()=>{if(settingsOpen)settingsPanel.current?.scrollIntoView({block:"nearest"});},[settingsOpen,state?.selected]);
   useEffect(()=>{if(transcript.current)transcript.current.scrollTop=transcript.current.scrollHeight;},[messages]);
   useEffect(()=>{audio.current?.volume(!audioOn,volume);},[audioOn,volume]);
+  useEffect(()=>{
+    if(surface==="avatar"){
+      let live=true;
+      const off=window.companionHost.onVoiceVolume(setVolume);
+      void window.companionHost.getVoiceVolume().then(value=>{if(live)setVolume(value);}).catch(()=>{});
+      return()=>{live=false;off();};
+    }
+  },[surface]);
 
   async function changeAvatar(op:"choose"|"clear"){
     const id=stateRef.current?.selected;if(!id)return;
@@ -302,6 +321,21 @@ export function Chat({surface="combined"}:{surface?:"combined"|"avatar"|"chat"} 
     if(audioEnabled.current){audioEnabled.current=false;setAudioOn(false);if(desktopAvatar)window.companionHost.setVoiceState(false);stopVoice();return;}
     try {await player.enable();audioEnabled.current=true;setAudioOn(true);if(desktopAvatar)window.companionHost.setVoiceState(true);setVoiceStatus("Voice ready");}
     catch{setVoiceStatus("Could not open audio output.");}
+  }
+  async function testVoice(){
+    if(!presentation){window.companionHost.hostAction("voice.test");return;}
+    if(!audioEnabled.current){try{await toggleAudio();}catch{return;}}
+    if(!audioEnabled.current)return;
+    stopVoice();
+    const w=wire.current;
+    if(!w?.snapshot.characterId||!w.snapshot.conversationId){setVoiceStatus("Conversation not ready for voice test.");return;}
+    const id=crypto.randomUUID();
+    request.current={id,test:true,local:true,controller:new AbortController(),lane:{
+      sessionId:w.welcome.sessionId,epoch:w.snapshot.epoch,characterId:w.snapshot.characterId,
+      conversationId:w.snapshot.conversationId,turnId:crypto.randomUUID(),utteranceId:id,
+    }};
+    setVoiceStatus("Preparing Windows voice test…");
+    manage({op:"speech.test",requestId:id});
   }
   function cancelCapture(){
     capture.current?.stop(false);
@@ -374,6 +408,7 @@ export function Chat({surface="combined"}:{surface?:"combined"|"avatar"|"chat"} 
     if(action==="settings"){setSettingsOpen(true);settingsPanel.current?.scrollIntoView({block:"nearest"});}
     if(!desktopAvatar)return;
     if(action==="voice.toggle")void toggleAudio();
+    if(action==="voice.test")void testVoice();
     if(action==="stop")stop();
     if(action==="avatar.choose"&&!pending&&!importing)void changeAvatar("choose");
     if(action==="avatar.clear"&&!pending&&!importing)void changeAvatar("clear");
@@ -432,8 +467,11 @@ export function Chat({surface="combined"}:{surface?:"combined"|"avatar"|"chat"} 
             "OpenRouter Free · "+OPENROUTER_FREE_MODEL:`${state?.settings.kind??"Connecting"} · ${state?.settings.model??""}`}</p>
         {state&&<div className="character-picker"><label htmlFor="character-picker">Character</label> <select id="character-picker" value={state.selected} disabled={recording||importing} title="Switching characters stops the current reply." onChange={e=>{stopVoice();setProblem("");setProfileConflict("");manage({op:"select",characterId:e.target.value});}}>
           {state.profiles.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></div>}
-        {!presentation&&<div className="row"><button onClick={toggleAudio}>{audioOn?"Mute voice":"Enable voice"}</button>
-          <button onClick={stop}>Stop</button></div>}
+        {!presentation&&<><div className="row"><button onClick={toggleAudio}>{audioOn?"Mute voice":"Enable voice"}</button>
+          <button onClick={()=>void testVoice()}>Test Windows voice</button><button onClick={stop}>Stop</button></div>
+          <label>Voice volume <input type="range" min="0" max="1" step=".05" value={volume} onChange={e=>{
+            const level=Number(e.target.value);setVolume(level);window.companionHost.setVoiceVolume(level);
+          }}/></label></>}
       </header>
       <ol ref={transcript} aria-label="Transcript" aria-live="polite">
         {messages.map(m=><li key={m.id} data-status={m.status} data-role={m.role}><strong>{m.role==="user"?"You":selected?.name??"Companion"}</strong>

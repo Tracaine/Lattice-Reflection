@@ -25,36 +25,43 @@ export class DialogueAudio {
   face:Face=neutralFace;
   private level=0.72;
   private muted=false;
-  constructor(private readonly show:(status:string)=>void) {}
+  constructor(private readonly show:(status:string)=>void, private readonly log:(code:string)=>void=()=>{}) {}
   async enable() {
-    this.context??=new AudioContext({sampleRate:48000});
-    await this.context.resume();
+    try {
+      this.context??=new AudioContext({sampleRate:48000});
+      await this.context.resume();
+      if(this.context.state!=="running")throw Error("Output context did not start");
+      this.log("context_running");
+    }catch(error){this.log("context_failed");throw error;}
   }
   volume(muted:boolean,level:number){
     this.muted=muted;this.level=level;
     this.node?.volume(muted,level);
     if(muted)this.face=neutralFace;
+    this.log(muted?"muted":level===0?"gain_zero":"gain_changed");
   }
   stop(clear=true){
     this.serial++;
     this.node?.dispose(); this.node=undefined; this.face=neutralFace;
     clearTimeout(this.timer);
     if(clear)this.show("");
+    if(clear)this.log("stopped");
   }
   close(){this.stop(false);if(this.context&&this.context.state!=="closed")void this.context.close().catch(()=>{});}
   async play(pcm:ArrayBuffer,lane:Lane, diagnosticLabel:string, fixture=false){
     this.stop(false);
     const serial=this.serial;
     const context=this.context;
-    if(!context||context.state!=="running") {this.show("Click Enable voice to hear replies.");return;}
-    if(this.muted)return;
-    if(!pcm.byteLength||pcm.byteLength%2){this.show("Invalid speech audio.");return;}
+    if(!context||context.state!=="running") {this.log("context_not_running");this.show("Click Enable voice to hear replies.");return;}
+    if(this.muted||this.level===0){this.log(this.muted?"playback_muted":"gain_zero");return;}
+    if(!pcm.byteLength||pcm.byteLength%2){this.log("invalid_pcm");this.show("Invalid speech audio.");return;}
     let offset=0,chunk=0,ended=false,previous=0,weight=0;
     const total=pcm.byteLength/2;
     try {
       const node=await openPlayback(context,report=>{
         if(serial!==this.serial)return;
         if(report.state==="completed"||report.state==="failed"||report.state==="cancelled"){
+          this.log(report.state==="failed"?"playback_failed":report.state==="completed"?"playback_completed":"playback_cancelled");
           this.stop(false);this.show(report.error?.message??(report.state==="completed"?"Voice ready":"Voice stopped"));return;
         }
         if((report.state==="playing"||report.state==="draining")&&!this.muted){
@@ -77,7 +84,8 @@ export class DialogueAudio {
       this.node=node;
       node.volume(this.muted,this.level);
       if(!node.start(lane))throw new Error("Could not start playback.");
-      this.timer=window.setTimeout(()=>{if(serial===this.serial){this.stop(false);this.show("Audio playback stalled.");}},Math.ceil(total/24)+10000);
-    }catch{if(serial===this.serial){this.stop(false);this.show("Audio playback unavailable. The reply is saved in chat.");}}
+      this.log("playback_started");
+      this.timer=window.setTimeout(()=>{if(serial===this.serial){this.log("playback_stalled");this.stop(false);this.show("Audio playback stalled.");}},Math.ceil(total/24)+10000);
+    }catch{if(serial===this.serial){this.log("playback_setup_failed");this.stop(false);this.show("Audio playback unavailable. The reply is saved in chat.");}}
   }
 }

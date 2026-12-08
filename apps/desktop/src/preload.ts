@@ -11,6 +11,14 @@ contextBridge.exposeInMainWorld("companionHost", {
   openAvatarMenu() {ipcRenderer.send("companion:menu");},
   drag(phase:string,x?:number,y?:number) {ipcRenderer.send("companion:drag",phase,x,y);},
   setVoiceState(enabled:boolean) {ipcRenderer.send("companion:voice-state",enabled);},
+  setVoiceVolume(level:number) {ipcRenderer.send("companion:voice-volume",level);},
+  getVoiceVolume() {return ipcRenderer.invoke("companion:voice-volume");},
+  onVoiceVolume(listener:(level:number)=>void) {
+    const handle=(_event:Electron.IpcRendererEvent,level:number)=>listener(level);
+    ipcRenderer.on("companion:voice-volume",handle);
+    return ()=>ipcRenderer.removeListener("companion:voice-volume",handle);
+  },
+  audioLog(code:string) {ipcRenderer.send("companion:audio-log",code);},
   getVoiceState() {return ipcRenderer.invoke("companion:voice-state");},
   onVoiceState(listener:(enabled:boolean)=>void) {
     const handle=(_event:Electron.IpcRendererEvent,value:boolean)=>listener(value);

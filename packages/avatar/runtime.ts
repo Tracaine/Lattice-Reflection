@@ -1,4 +1,4 @@
-import { AmbientLight, Color, DirectionalLight, PerspectiveCamera, Scene, WebGLRenderer } from "three";
+import { AmbientLight, DirectionalLight, PerspectiveCamera, Scene, WebGLRenderer } from "three";
 import type { AvatarCapabilities, AvatarManifest, AvatarRuntime, DesiredVisual, MouthShape, SpeechTiming, VisualReport } from "../contracts/avatar-speech";
 import { createDemoRig, demoManifest, mouthShapes } from "./demo";
 
@@ -22,7 +22,7 @@ export class DemoAvatar implements AvatarRuntime {
   readonly camera = new PerspectiveCamera(34, 1, .1, 20);
 
   constructor() {
-    this.scene.background = new Color(0x211b2e);
+    this.scene.background = null;
     this.scene.add(new AmbientLight(0xf1deff, 1.5));
     const key = new DirectionalLight(0xffebd7, 2.4);
     key.position.set(2, 3, 4);
@@ -171,5 +171,7 @@ export class DemoAvatar implements AvatarRuntime {
 }
 
 export function makeRenderer(canvas: HTMLCanvasElement) {
-  return new WebGLRenderer({ canvas, antialias: true, alpha: false });
+  const renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer.setClearColor(0x000000, 0);
+  return renderer;
 }

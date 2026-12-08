@@ -54,6 +54,12 @@ export function Stage({avatar,face,desired,epoch,onReport,ref,transparent=false}
       const height = Math.max(1, surface.clientHeight);
       renderer?.setSize(width, height, false);
       runtime.camera.aspect = width / height;
+      if (imported) {
+        // Include feet and raised hands; the demo's waist-up camera hides the dance.
+        const distance = Math.max(1.25, .90 / runtime.camera.aspect) / Math.tan(runtime.camera.fov * Math.PI / 360);
+        runtime.camera.position.set(0, 1.08, distance);
+        runtime.camera.lookAt(0, 1.08, 0);
+      }
       runtime.camera.updateProjectionMatrix();
     };
     const onLost = (event: Event) => {
@@ -90,6 +96,8 @@ export function Stage({avatar,face,desired,epoch,onReport,ref,transparent=false}
         let rigEpoch = inputs.current.epoch;
         await runtime.activate(rigEpoch);
         if (controller.signal.aborted || lost) return;
+        const demoCameraPosition = runtime.camera.position.clone();
+        const demoCameraRotation = runtime.camera.quaternion.clone();
         const demo = runtime.scene.children.find(object=>object.type === "Group");
         const defaultName = `${demoManifest.name} · built-in demonstration avatar`;
         const replace:StageHandle["replace"] = async (bytes, save) => {
@@ -103,6 +111,11 @@ export function Stage({avatar,face,desired,epoch,onReport,ref,transparent=false}
               if (candidate) runtime.scene.add(candidate.vrm.scene);
               imported = candidate;
               importedMotion = candidate ? createImportedMotion(candidate.vrm) : null;
+              if (!candidate) {
+                runtime.camera.position.copy(demoCameraPosition);
+                runtime.camera.quaternion.copy(demoCameraRotation);
+              }
+              resize();
               activeBytes = bytes;
               lastReport = "";
               preview.current = {shape:"sil", blink:false};

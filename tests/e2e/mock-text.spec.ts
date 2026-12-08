@@ -94,7 +94,7 @@ test("speaks offline, stops the mouth, and isolates notes between characters",as
     await expect(activity).toHaveText("typing");
     await page.getByRole("button",{name:"Resync session",exact:true}).click();
     await expect(activity).toHaveText("typing");
-    await page.getByRole("button",{name:"dance",exact:true}).click();
+    await page.getByRole("button",{name:"Dance",exact:true}).click();
     await expect(activity).toHaveText("dance");
     await page.getByRole("button",{name:"Stop",exact:true}).click();
     await expect(activity).toHaveText("idle");
@@ -290,7 +290,7 @@ test("keeps the current avatar when a candidate fails and persists valid indepen
       await page.getByText("3D diagnostics",{exact:true}).click();
       await expect(page.getByLabel("Mouth").locator("option")).toHaveText(["sil","aa"]);
       await page.getByText("Activity diagnostics",{exact:true}).click();
-      await page.getByRole("button",{name:"dance",exact:true}).click();
+      await page.getByRole("button",{name:"Dance",exact:true}).click();
       await expect(page.locator("canvas")).toHaveAttribute("data-activity","dance");
       await page.getByRole("button",{name:"Stop",exact:true}).click();
       await expect(page.locator("canvas")).toHaveAttribute("data-activity","none");

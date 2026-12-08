@@ -1,0 +1,448 @@
+import { useEffect, useRef, useState } from "react";
+import type { CommandBodies, CompanionCommand, CompanionEvent, Hello, Snapshot, Welcome, RendererReport } from "../../contracts/companion";
+import type { MessageView } from "../../contracts/common";
+import type { CharacterProfile } from "../../contracts/management";
+import type { CredentialReply, ProviderSlot } from "../../contracts/credentials";
+import { OPENROUTER_FREE_MODEL, OPENROUTER_FREE_PRESET } from "../../contracts/dialogue";
+import { ProviderKeys } from "../settings/ProviderKeys";
+import type { Activity, DesiredVisual, VisualReport } from "../../contracts/avatar-speech";
+import { parseEvent } from "../../contracts/validation";
+import { DialogueAudio, neutralFace, hasMockUtterance, mockSpeech } from "../../audio/dialogue";
+import { Stage, type StageHandle } from "../stage/Stage";
+import { AudioDiagnostic } from "../stage/AudioDiagnostic";
+
+type Settings = {kind:"mock"|"openai"|"openrouter"|"lmstudio";model:string;port:number;buffered:boolean;speech:boolean;localVoice?:boolean;voice:string};
+type DesktopState = {type:"desktop.state";profiles:CharacterProfile[];selected:string;settings:Settings;memories:Array<{id:string;text:string}>};
+type Wire = { port: MessagePort; welcome: Welcome; snapshot: Snapshot };
+type AvatarResult = {bytes?:ArrayBuffer|null;error?:string;cancelled?:boolean;token?:string};
+declare global {
+  interface Window { companionHost: {
+    connect():void;avatar(op:"load"|"choose"|"clear"|"commit"|"discard",id:string,token?:string):Promise<AvatarResult>;
+    credentials(op:"status"|"save"|"remove",slot?:ProviderSlot,value?:string):Promise<CredentialReply>;
+    backup?():Promise<{message?:string;error?:string}>;restore?():Promise<{message?:string;error?:string}>;
+  } }
+}
+
+
+function DialogueFields({settings}:{settings:Settings}) {
+  const [provider,setProvider]=useState(settings.kind==="openrouter"&&settings.model===OPENROUTER_FREE_MODEL
+    ? OPENROUTER_FREE_PRESET : settings.kind);
+  const [model,setModel]=useState(settings.model===OPENROUTER_FREE_MODEL?"":settings.model);
+  const free=provider===OPENROUTER_FREE_PRESET;
+  return <>
+    <label htmlFor="dialogue-provider">Dialogue provider</label>
+    <select id="dialogue-provider" name="provider" value={provider} onChange={e=>setProvider(e.target.value)}>
+      <option value="mock">Offline mock</option>
+      <option value={OPENROUTER_FREE_PRESET}>OpenRouter Free (development)</option>
+      <option value="lmstudio">LM Studio (this PC)</option>
+      <option value="openai">OpenAI (custom model)</option>
+      <option value="openrouter">OpenRouter (custom model)</option>
+    </select>
+    <label>Exact model ID <input name="model" value={free?OPENROUTER_FREE_MODEL:model} readOnly={free}
+      onChange={e=>setModel(e.target.value)} maxLength={200}/></label>
+    {free&&<p>This preset sends dialogue to OpenRouter and can use a different free model on each turn.
+      It never tries a paid dialogue model. Paid speech, if enabled separately, is not included in this preset.</p>}
+  </>;
+}
+
+export function Chat() {
+  const [messages, setMessages] = useState<MessageView[]>([]);
+  const [draft, setDraft] = useState("");
+  const [pending, setPending] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [profileConflict,setProfileConflict]=useState("");
+  const [voiceStatus,setVoiceStatus]=useState("");
+  const [ready,setReady]=useState(false);
+  const [state,setState]=useState<DesktopState|null>(null);
+  const [epoch,setEpoch]=useState(1);
+  const [actualVisual,setActualVisual]=useState<VisualReport|null>(null);
+  const [desired,setDesired]=useState<DesiredVisual|null>(null);
+  const [volume,setVolume]=useState(.72);
+  const [audioOn,setAudioOn]=useState(false);
+  const [recording,setRecording]=useState(false);
+  const [avatar,setAvatar]=useState<ArrayBuffer|null>(null);
+  const [history,setHistory]=useState<Array<MessageView&{ordinal:number}>|null>(null);
+  const [before,setBefore]=useState<number|null>(null);
+  const [query,setQuery]=useState("");
+  const [memory,setMemory]=useState("");
+  const [editMemory,setEditMemory]=useState<string|null>(null);
+  const [saveNote,setSaveNote]=useState("");
+  const wire=useRef<Wire|null>(null);
+  const reportSeq=useRef(0);
+  const inputCommandId=useRef<string|null>(null);
+  const stateRef=useRef<DesktopState|null>(null);
+  const capture=useRef<{stop:(submit:boolean)=>void}|null>(null);
+  const audio=useRef<DialogueAudio|null>(null);
+  const audioEnabled=useRef(false);
+  const request=useRef<{id:string;lane:Parameters<DialogueAudio["play"]>[1];controller:AbortController;local:boolean}|null>(null);
+  const dictation=useRef<string|null>(null);
+  const lastTurn=useRef("");
+  const transcript=useRef<HTMLOListElement>(null);
+  const assetEdit=useRef(0);
+  const stage=useRef<StageHandle|null>(null);
+  const [importing,setImporting]=useState(false);
+  const draftRef=useRef<HTMLTextAreaElement>(null);
+  const manage=(body:Record<string,unknown>)=>wire.current?.port.postMessage({type:"desktop.management",body});
+
+  function stopVoice(){
+    if(request.current){request.current.controller.abort();manage({op:"speech.cancel",requestId:request.current.id});}
+    request.current=null;
+    audio.current?.stop();
+  }
+  function command<K extends keyof CommandBodies>(kind:K, body:CommandBodies[K]) {
+    const w=wire.current;if(!w)return;
+    const commandId = crypto.randomUUID();
+    if(kind==="input.submit")inputCommandId.current=commandId;
+    w.port.postMessage({
+      protocol:"companion", version:1, sessionId:w.welcome.sessionId, commandId, kind, body,
+      scope:{characterId:w.snapshot.characterId,conversationId:w.snapshot.conversationId,expectedEpoch:w.snapshot.epoch},
+    });
+  }
+  function reportVisual(observedEpoch:number, body:VisualReport) {
+    const w=wire.current;
+    if(!w||observedEpoch!==w.snapshot.epoch||!w.snapshot.characterId)return;
+    setActualVisual(body);
+    w.port.postMessage({ protocol:"companion", version:1, kind:"visual.report", sessionId:w.welcome.sessionId,
+      epoch:observedEpoch, characterId:w.snapshot.characterId, reportSeq:++reportSeq.current, body } satisfies RendererReport);
+  }
+  useEffect(()=>{
+    const player=new DialogueAudio(setVoiceStatus);
+    audio.current=player;
+    let port:MessagePort|undefined,welcome:Welcome|undefined,seq=0,disposed=false;
+    const clientId=crypto.randomUUID();
+    const asset=async (id:string)=>{
+      const serial=++assetEdit.current;
+      setAvatar(null);
+      try { const result=await window.companionHost.avatar("load",id);
+        if(disposed||serial!==assetEdit.current)return;
+        if(result.error)setProblem(result.error);
+        setAvatar(result.bytes??null);
+      }catch{if(!disposed&&serial===assetEdit.current)setProblem("Could not open the saved avatar.");}
+    };
+    const desktopValue=(data:any)=>{
+      if(data.type==="desktop.state"){
+        if(stateRef.current?.selected!==data.selected){capture.current?.stop(false);dictation.current=null;void asset(data.selected);setHistory(null);setBefore(null);setMemory("");setEditMemory(null);}
+        stateRef.current=data;setState(data);return true;
+      }
+      if(data.type==="desktop.profile.conflict"){setProfileConflict(data.message);return true;}
+      if(data.type==="desktop.error"){setProblem(data.message);return true;}
+      if(data.type==="desktop.history"){setHistory(data.hits);setBefore(data.next);return true;}
+      if(data.type==="desktop.pcm"){
+        const current=request.current;
+        if(current&&current.id===data.requestId&&data.pcm instanceof ArrayBuffer)
+          void player.play(data.pcm,current.lane,current.local ? "Speaking · Windows voice" : "Speaking · audio-timed mouth movement");
+        return true;
+      }
+      if(data.type==="desktop.transcript"){
+        if(dictation.current===data.requestId){dictation.current=null;setDraft(data.text);setVoiceStatus("Transcript ready to review");draftRef.current?.focus();}
+        return true;
+      }
+      if(data.type==="desktop.media.error"){
+        if(dictation.current===data.requestId||request.current?.id===data.requestId){
+          dictation.current=null;request.current=null;setVoiceStatus(data.message);
+        }
+        return true;
+      }
+      return false;
+    };
+    const receive=(event:CompanionEvent)=>{
+      if(event.kind==="state.snapshot"&&welcome&&port){
+        if(wire.current && wire.current.snapshot.epoch!==event.body.epoch)stopVoice();
+        wire.current={welcome,port,snapshot:event.body};
+        setEpoch(event.body.epoch);setActualVisual(event.body.actualVisual);
+        setReady(true);setMessages(event.body.transcriptTail);setPending(Boolean(event.body.activeTurn));setDesired(event.body.desiredVisual);
+      }
+      if(event.kind==="presentation.reset"){
+        if(wire.current)wire.current.snapshot.epoch=event.body.epoch;
+        setEpoch(event.body.epoch);setActualVisual(null);
+        stopVoice();setDesired(event.body.desiredVisual);
+      }
+      if(event.kind==="visual.desired")setDesired(event.body);
+      if(event.kind==="command.result"&&event.body.commandId===inputCommandId.current){
+        inputCommandId.current=null;
+        if(event.body.status==="accepted")setDraft("");
+        else {setPending(false);setProblem(event.body.error?.message??"Input rejected.");}
+      }
+      if(event.kind==="turn.started"){
+        const {userMessage,assistantMessageId,turnId}=event.body;
+        lastTurn.current=turnId;
+        setMessages(p=>[...p,userMessage,{id:assistantMessageId,turnId,role:"assistant",revision:1,text:"",createdAtMs:userMessage.createdAtMs,status:"streaming"}]);
+      }
+      if(event.kind==="message.delta"){
+        const d=event.body;setMessages(p=>p.map(m=>m.id===d.messageId&&m.revision===d.fromRevision&&m.text.length===d.offsetUtf16?
+          {...m,text:m.text+d.textDelta,revision:d.toRevision}:m));
+      }
+      if(event.kind==="message.final"){
+        const f=event.body;
+        setMessages(p=>p.map(m=>m.id===f.messageId?{...m,text:f.text,revision:f.revision,status:f.status}:m));
+        const current=stateRef.current;
+        if(audioEnabled.current&&current&&f.outcome==="completed"&&event.turnId&&event.characterId&&event.conversationId){
+          const id=crypto.randomUUID();
+          const lane={sessionId:event.sessionId,epoch:event.epoch,turnId:event.turnId,characterId:event.characterId,conversationId:event.conversationId,utteranceId:id};
+          const controller=new AbortController();
+          request.current={id,lane,controller,local:current.settings.localVoice===true};
+          if(current.settings.localVoice||current.settings.speech){
+            setVoiceStatus(current.settings.localVoice ? "Preparing Windows voice…" : "Preparing speech…");
+            manage({op:"speech",messageId:f.messageId,requestId:id});
+          } else if (current.settings.kind==="mock"&&hasMockUtterance(f.text)) {
+            void fetch("./mock.pcm",{signal:controller.signal})
+              .then(response=>{if(!response.ok)throw new Error();return response.arrayBuffer();})
+              .then(pcm=>{
+                if(pcm.byteLength!==mockSpeech.sampleCount*2)throw new Error();
+                if(request.current?.id===id)void player.play(pcm,lane,"Speaking · offline fixture",true);
+              })
+              .catch(()=>{if(request.current?.id===id)setVoiceStatus("The bundled speech fixture could not load.");});
+          } else {
+            request.current = null;
+            setVoiceStatus("Text only · no speech configured for this reply");
+          }
+        }
+      }
+      if(event.kind==="system.problem")setProblem(event.body.message);
+      if(event.kind==="turn.finished"){setPending(false);draftRef.current?.focus();}
+    };
+    const onHost=(event:MessageEvent)=>{
+      if(event.source!==window||event.origin!==location.origin)return;
+      if(event.data==="companion:lost"){wire.current=null;setReady(false);setPending(false);stopVoice();setProblem("The conversation process stopped. Restart Open Companion to recover your transcript.");return;}
+      if(event.data!=="companion:port"||port||!event.ports[0])return;
+      port=event.ports[0];
+      port.onmessage=({data}:MessageEvent)=>{
+        if(!data||typeof data!=="object")return;
+        if(!welcome){
+          if(data.protocol==="companion"&&data.version===1&&data.clientId===clientId)welcome=data as Welcome;
+          return;
+        }
+        if(desktopValue(data))return;
+        try{
+          const frame=parseEvent(data);
+          if(frame.sessionId!==welcome.sessionId||frame.eventSeq<=seq)return;
+          if(frame.eventSeq!==seq+1&&frame.kind!=="state.snapshot"){
+            port?.postMessage({protocol:"companion",version:1,sessionId:welcome.sessionId,commandId:crypto.randomUUID(),
+              kind:"sync.request",scope:{characterId:null,conversationId:null,expectedEpoch:null},body:{lastEventSeq:seq}} satisfies CompanionCommand);return;
+          }
+          seq=frame.eventSeq;receive(frame);
+        }catch{setProblem("The conversation received an invalid event.");}
+      };
+      port.postMessage({protocol:"companion",supportedVersions:[1],clientId,role:"owner_ui"} satisfies Hello);
+    };
+    window.addEventListener("message",onHost);window.companionHost.connect();
+    const loseFocus=()=>capture.current?.stop(false);
+    window.addEventListener("blur",loseFocus);
+    return()=>{disposed=true;capture.current?.stop(false);window.removeEventListener("blur",loseFocus);window.removeEventListener("message",onHost);request.current?.controller.abort();port?.close();player.close();audio.current=null;wire.current=null;};
+  },[]);
+  useEffect(()=>{if(transcript.current)transcript.current.scrollTop=transcript.current.scrollHeight;},[messages]);
+  useEffect(()=>{audio.current?.volume(!audioOn,volume);},[audioOn,volume]);
+
+  async function changeAvatar(op:"choose"|"clear"){
+    const id=stateRef.current?.selected;if(!id)return;
+    const seq=++assetEdit.current;
+    const stillCurrent=()=>seq===assetEdit.current&&stateRef.current?.selected===id;
+    let token:string|undefined;
+    setImporting(true);
+    try {
+      if (op === "choose") {
+        const r=await window.companionHost.avatar("choose",id);
+        token=r.token;
+        if(!stillCurrent()||r.cancelled)return;
+        if(r.error||!r.bytes||!token)throw Error(r.error??"Could not stage that avatar.");
+        if(!stage.current)throw Error("The avatar stage isn’t ready yet.");
+        const applied=await stage.current.replace(r.bytes,async()=>{
+          if(!stillCurrent())throw Error("The selected character changed.");
+          stopVoice();
+          const result=await window.companionHost.avatar("commit",id,token);
+          if(result.error)throw Error(result.error);
+        });
+        if(applied&&stillCurrent()){setProblem("");setAvatar(r.bytes);}
+      } else {
+        if(!stage.current)throw Error("The avatar stage isn’t ready yet.");
+        const applied=await stage.current.replace(null,async()=>{
+          if(!stillCurrent())throw Error("The selected character changed.");
+          stopVoice();
+          const result=await window.companionHost.avatar("clear",id);
+          if(result.error)throw Error(result.error);
+        });
+        if(applied&&stillCurrent()){setProblem("");setAvatar(null);}
+      }
+    }catch(error){if(stillCurrent())setProblem(error instanceof Error ? error.message : "Could not prepare that avatar.");}
+    finally{
+      if(token)void window.companionHost.avatar("discard",id,token).catch(()=>{});
+      setImporting(false);
+    }
+  }
+  async function toggleAudio(){
+    if(audioEnabled.current){audioEnabled.current=false;setAudioOn(false);stopVoice();return;}
+    try {await audio.current?.enable();audioEnabled.current=true;setAudioOn(true);setVoiceStatus("Voice ready");}
+    catch{setVoiceStatus("Could not open audio output.");}
+  }
+  function cancelCapture(){
+    capture.current?.stop(false);
+    if(dictation.current){
+      manage({op:"speech.cancel",requestId:dictation.current});
+      dictation.current=null;setVoiceStatus("Microphone cancelled");
+    }
+  }
+  async function record(){
+    if(!stateRef.current?.settings.speech||capture.current)return;
+    const selected=stateRef.current.selected;
+    const pieces:Blob[]=[];
+    let released:boolean|null=null,recorder:MediaRecorder|null=null,timer=0;
+    let stream:MediaStream|undefined;
+    const tracksOff=()=>stream?.getTracks().forEach(t=>t.stop());
+    const captureId=crypto.randomUUID();
+    const finish=()=>{if(capture.current===active){
+      capture.current=null;setRecording(false);
+      // End the visual capture lease; transcription has its own request lifecycle.
+      command("input.capture",{captureId,action:"cancel",totalSamples:null});
+    }};
+    const active={stop(submit:boolean){
+      if(released!==null&&!submit)released=false;
+      if(released!==null){if(!submit)setVoiceStatus("Microphone cancelled");return;}
+      released=submit;
+      clearTimeout(timer);
+      if(recorder&&recorder.state!=="inactive")recorder.stop();
+      else {tracksOff();finish();setVoiceStatus(submit?"No audio recorded.":"Microphone cancelled");}
+    }};
+    capture.current=active;
+    command("input.capture",{captureId,action:"start",totalSamples:null});
+    setRecording(true);stopVoice();setVoiceStatus("Opening microphone…");
+    try{
+      stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
+      if(released!==null||stateRef.current?.selected!==selected){tracksOff();finish();return;}
+      recorder=new MediaRecorder(stream);
+      recorder.ondataavailable=e=>{if(e.data.size&&released!==false)pieces.push(e.data);};
+      recorder.onstop=async()=>{
+        clearTimeout(timer);tracksOff();finish();
+        if(released!==true||stateRef.current?.selected!==selected||!pieces.length)return;
+        const requestId=crypto.randomUUID();dictation.current=requestId;
+        let context:AudioContext|undefined;
+        try{
+          context=new AudioContext({sampleRate:24000});
+          setVoiceStatus("Transcribing…");
+          const decoded=await context.decodeAudioData(await new Blob(pieces,{type:recorder!.mimeType}).arrayBuffer());
+          if(dictation.current!==requestId||stateRef.current?.selected!==selected)return;
+          const len=Math.min(decoded.length,1440000),pcm=new ArrayBuffer(len*2),out=new DataView(pcm);
+          for(let ch=0;ch<decoded.numberOfChannels;ch++){
+            const samples=decoded.getChannelData(ch);
+            for(let n=0;n<len;n++)out.setInt16(n*2,out.getInt16(n*2,true)+Math.trunc(Math.min(1,Math.max(-1,samples[n]!))*32767/decoded.numberOfChannels),true);
+          }
+          manage({op:"transcribe",requestId,pcm});
+        }catch{if(dictation.current===requestId){dictation.current=null;setVoiceStatus("Could not read microphone audio.");}}
+        finally{pieces.length=0;void context?.close().catch(()=>{});}
+      };
+      recorder.onerror=()=>{clearTimeout(timer);released=false;pieces.length=0;tracksOff();finish();setVoiceStatus("Microphone recording failed.");};
+      stream.getAudioTracks().forEach(track=>track.addEventListener("ended",()=>active.stop(false),{once:true}));
+      recorder.start();timer=window.setTimeout(()=>active.stop(true),60000);setVoiceStatus("Microphone recording");
+    }catch{tracksOff();finish();if(released===null)setVoiceStatus("Microphone unavailable. Check Windows microphone permissions.");}
+  }
+
+  const selected=state?.profiles.find(profile=>profile.id===state.selected);
+  const send=()=>{
+    if(!ready||pending||recording||!draft.trim()||!draft.isWellFormed())return;
+    stopVoice();setProblem("");setPending(true);command("input.submit",{text:draft,clientInputId:crypto.randomUUID(),source:"desktop_text"});
+  };
+  return <div className="desktop-layout">
+    <aside>
+      <p className="eyebrow">LATTICE REFLECTION</p>
+      <Stage key={selected?.id} ref={stage} avatar={avatar} desired={desired} epoch={epoch} onReport={reportVisual}
+        face={()=>audio.current?.face??neutralFace}/>
+      <div className="stage controls">
+        <div className="row"><button onClick={toggleAudio}>{audioOn?"Mute voice":"Enable voice"}</button>
+        <button onClick={()=>{stopVoice();cancelCapture();command("turn.interrupt",{reason:"stop_button"});}}>Stop</button></div>
+        <label>Voice volume <input type="range" min="0" max="1" step=".05" value={volume} onChange={e=>setVolume(Number(e.target.value))}/></label>
+        <output aria-live="polite">{voiceStatus}</output>
+        <div className="row"><button disabled={!selected||importing||pending||recording} onClick={()=>void changeAvatar("choose")}>Import VRM</button>
+        <button disabled={!selected||!avatar||importing||pending||recording} onClick={()=>void changeAvatar("clear")}>Use Pip</button></div>
+        <AudioDiagnostic/>
+        <details><summary>Activity diagnostics</summary>
+          <output aria-label="Actual avatar activity">{actualVisual
+            ? actualVisual.actualActivity === "none" ? actualVisual.actualBase : actualVisual.actualActivity
+            : "Not reported"}</output>
+          <p>Local simulation only. It won’t send a message or use a provider.</p>
+          <div className="row">{(["phone","typing","dance","none"] as Activity[]).map(activity=>
+            <button key={activity} disabled={!ready}
+              onClick={()=>command("visual.set_manual",{activity,durationMs:5000})}>{activity==="none"?"Clear pose":activity}</button>)}</div>
+          <div className="row">{([["connected","Channel connected"],["incoming","Incoming message"],["reply_processing","Reply processing"],["reply_sent","Reply sent"]] as const)
+            .map(([event,label])=><button key={event} disabled={!ready} onClick={()=>manage({op:"visual.simulate",event})}>{label}</button>)}</div>
+          <button disabled={!ready} onClick={()=>command("sync.request",{lastEventSeq:null})}>Resync session</button>
+        </details>
+      </div>
+    </aside>
+    <main>
+      <header><h1>Open Companion</h1>
+        <p>{state?.settings.kind==="mock"?"Offline mock conversation":
+          state?.settings.kind==="openrouter"&&state.settings.model===OPENROUTER_FREE_MODEL?
+            "OpenRouter Free · "+OPENROUTER_FREE_MODEL:`${state?.settings.kind??"Connecting"} · ${state?.settings.model??""}`}</p>
+        {state&&<div className="character-picker"><label htmlFor="character-picker">Character</label> <select id="character-picker" value={state.selected} disabled={recording||importing} title="Switching characters stops the current reply." onChange={e=>{stopVoice();setProblem("");setProfileConflict("");manage({op:"select",characterId:e.target.value});}}>
+          {state.profiles.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></div>}
+      </header>
+      <ol ref={transcript} aria-label="Transcript" aria-live="polite">
+        {messages.map(m=><li key={m.id} data-status={m.status} data-role={m.role}><strong>{m.role==="user"?"You":selected?.name??"Companion"}</strong>
+          <p>{m.text||(m.status==="streaming"?"…":"")}</p>{m.status==="interrupted"&&<small>Interrupted</small>}{m.status==="failed"&&<small>Failed</small>}</li>)}
+      </ol>
+      {problem&&<p role="alert">{problem}</p>}
+      <form onSubmit={e=>{e.preventDefault();send();}}>
+        <label htmlFor="input">Message</label>
+        <textarea ref={draftRef} id="input" value={draft} placeholder="Say something…" onChange={e=>setDraft(e.target.value)} maxLength={16000}
+          onKeyDown={e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();send();}}} disabled={pending}/>
+        <div className="row"><button disabled={!ready||pending||recording||!draft.trim()}>Send</button>
+        {state?.settings.speech&&<>
+          <button type="button" disabled={pending}
+            onPointerDown={e=>{if(e.button!==0||capture.current)return;e.currentTarget.setPointerCapture(e.pointerId);void record();}}
+            onPointerUp={()=>capture.current?.stop(true)}
+            onPointerCancel={()=>capture.current?.stop(false)}
+            onKeyDown={e=>{if(e.code==="Space"){e.preventDefault();if(!e.repeat)void record();}}}
+            onKeyUp={e=>{if(e.code==="Space"){e.preventDefault();capture.current?.stop(true);}}}>Hold to talk</button>
+          <button type="button" disabled={pending} onClick={()=>capture.current?capture.current.stop(true):void record()}>{recording?"Stop recording":"Start recording"}</button>
+          <button type="button" disabled={pending} onClick={cancelCapture}>Cancel microphone</button>
+        </>}</div>
+      </form>
+      {selected&&state&&<>
+        <details><summary>Character settings</summary>
+          <form key={selected.id+"-"+selected.revision} onSubmit={e=>{
+            e.preventDefault();const f=new FormData(e.currentTarget);const str=(k:string)=>String(f.get(k)??"");
+            const free=str("provider")===OPENROUTER_FREE_PRESET;
+            manage({op:"profile",characterId:selected.id,expectedRevision:selected.revision,name:str("name"),biography:str("bio"),instructions:str("instructions"),
+              settings:{kind:free?"openrouter":str("provider"),model:free?OPENROUTER_FREE_MODEL:str("model"),port:Number(str("port")),buffered:f.has("buffered"),speech:f.has("speech"),localVoice:f.has("localVoice"),voice:str("voice")}});
+            setProblem("");
+          }}>
+            <label>Name <input name="name" defaultValue={selected.name} maxLength={80} required/></label>
+            <label>Biography <textarea name="bio" defaultValue={selected.biography} maxLength={6000}/></label>
+            <label>Conversation instructions <textarea name="instructions" defaultValue={selected.instructions} maxLength={12000}/></label>
+            <DialogueFields settings={state.settings}/>
+            <label>LM Studio port <input name="port" type="number" min="1" max="65535" defaultValue={state.settings.port} required/></label>
+            <label><input type="checkbox" name="buffered" defaultChecked={state.settings.buffered}/> Buffered provider response</label>
+            <label><input type="checkbox" name="localVoice" defaultChecked={state.settings.localVoice}/> Speak replies with Windows voice (offline)</label>
+            <label><input type="checkbox" name="speech" defaultChecked={state.settings.speech}/> Enable independent OpenAI speech (may incur API charges)</label>
+            <label>Speech voice ID <input name="voice" defaultValue={state.settings.voice} maxLength={40} required/></label>
+            <p>Hosted dialogue sends your inputs, recent conversation, and relevant reviewed memories to the selected provider. Windows voice takes precedence for playback and does not upload replies. OpenAI speech can synthesize replies when Windows voice is off, and handles microphone audio only after you record it. Keys are managed under Provider keys.</p>
+            {profileConflict&&<p role="alert">{profileConflict} Copy any unsaved edits before reloading the settings.</p>}
+            {profileConflict&&<button type="button" onClick={()=>{setProfileConflict("");manage({op:"load"});}}>Reload character settings</button>}
+            <button disabled={pending||!!profileConflict}>Save character settings</button>
+          </form>
+        </details>
+        <ProviderKeys disabled={pending||recording} command={window.companionHost.credentials}/>
+        <details><summary>Reviewed memories</summary>
+          <p>Private to this character. Only saved notes that match a new message are included as context.</p>
+          <form onSubmit={e=>{e.preventDefault();manage({op:"memory.put",id:editMemory??crypto.randomUUID(),text:memory});setMemory("");setEditMemory(null);}}>
+            <label>Memory note <textarea maxLength={2000} value={memory} onChange={e=>setMemory(e.target.value)}/></label>
+            <button disabled={!memory.trim()}>{editMemory?"Update note":"Save note"}</button>
+          </form>
+          {state.memories.map(m=><article key={m.id}><p>{m.text}</p><button onClick={()=>{setEditMemory(m.id);setMemory(m.text);}}>Edit note</button> <button onClick={()=>manage({op:"memory.delete",id:m.id})}>Remove note</button></article>)}
+        </details>
+        <details><summary>Search conversation history</summary>
+          <form onSubmit={e=>{e.preventDefault();manage({op:"history",query,before:Number.MAX_SAFE_INTEGER});}}>
+            <label>Search text <input maxLength={200} value={query} onChange={e=>setQuery(e.target.value)}/></label><button>Find messages</button>
+          </form>
+          {history&&<div>{history.length===0?<p>No more matching messages.</p>:history.map(m=><p key={m.id}><strong>{m.role==="user"?"You":selected.name}:</strong> {m.text}</p>)}
+            {before!==null&&<button onClick={()=>manage({op:"history",query,before})}>Older matches</button>}</div>}
+        </details>
+        {window.companionHost.backup&&<details><summary>Data backup</summary>
+          <p>Copies the local SQLite database. Copied avatar files are separate.</p>
+          <button onClick={()=>void window.companionHost.backup?.().then(r=>setSaveNote(r.error??r.message??""))}>Save database backup</button>
+          <button onClick={()=>void window.companionHost.restore?.().then(r=>setSaveNote(r.error??r.message??""))}>Restore database backup</button>
+          <output>{saveNote}</output>
+        </details>}
+      </>}
+    </main>
+  </div>;
+}

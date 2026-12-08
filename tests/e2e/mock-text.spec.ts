@@ -1,0 +1,344 @@
+import { _electron as electron, expect, test } from "@playwright/test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const desktop = resolve(fileURLToPath(new URL("../../apps/desktop/", import.meta.url)));
+const requireDesktop = createRequire(new URL("../../apps/desktop/package.json", import.meta.url));
+
+const args = [
+  ...(process.env.REFLECTION_TEST_SOFTWARE_GL ?
+    ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] : []),
+  ...(process.env.REFLECTION_TEST_FAKE_AUDIO ? ["--disable-audio-output"] : []),
+  ...(process.env.REFLECTION_TEST_PACKAGED ? [] : [desktop]),
+];
+
+test("streams a scripted reply, persists it across restart, and makes no web requests", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "open-companion-desktop-"));
+  const audit = join(dir, "network.log");
+  const launch = () => electron.launch({
+    executablePath: process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
+    args,
+    env: {
+      ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+      OPEN_COMPANION_TEST_DATA: dir, OPEN_COMPANION_NETWORK_AUDIT: audit,
+    },
+  });
+  try {
+    let app = await launch();
+    try {
+      const page = await app.firstWindow();
+      const message = page.getByRole("textbox", { name: "Message" });
+      await expect(page.getByText("Offline mock conversation",{exact:true})).toBeVisible();
+      await expect(page.getByText("Pip · built-in demonstration avatar")).toBeVisible({timeout:10000});
+      await page.evaluate(() => {
+        const transcript = document.querySelector("ol");
+        if (!transcript) throw new Error("Transcript missing");
+        const observer = new MutationObserver(() => {
+          if (transcript.lastElementChild?.querySelector("p")?.textContent === "Hello. ") {
+            transcript.dataset.sawPartial = "true";
+          }
+        });
+        observer.observe(transcript, { childList: true, characterData: true, subtree: true });
+      });
+      await message.fill("Test offline conversation");
+      await page.getByRole("button", { name: "Send" }).click();
+      await expect(page.getByText("Hello. This is an offline mock reply.")).toBeVisible({timeout:12000});
+      await expect(page.locator("ol")).toHaveAttribute("data-saw-partial", "true");
+    } finally {
+      await app.close();
+    }
+    app = await launch();
+    try {
+      const page = await app.firstWindow();
+      await expect(page.getByText("Test offline conversation")).toBeVisible();
+      await expect(page.getByText("Hello. This is an offline mock reply.")).toBeVisible({timeout:12000});
+      expect(await readFile(audit, "utf8")).toBe("");
+    } finally {
+      await app.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("speaks offline, stops the mouth, and isolates notes between characters",async()=>{
+  const dir=await mkdtemp(join(tmpdir(),"open-companion-presence-"));
+  console.log("Presence: launching");
+  const app=await electron.launch({
+    timeout: 10000,
+    executablePath:process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
+    args,
+    env:{...Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string]=>entry[1]!==undefined)),OPEN_COMPANION_TEST_DATA:dir},
+  });
+  try{
+    console.log("Presence: awaiting first window");
+    const page=await app.firstWindow({timeout:10000});
+    page.setDefaultTimeout(5000);
+    console.log("Presence: checking stage");
+    page.on("pageerror", error => console.log("Renderer error:", error.message));
+    page.on("console", message => {
+      if (["warning","error"].includes(message.type())) console.log("Renderer:", message.text());
+    });
+    await expect(page.getByText("Pip · built-in demonstration avatar")).toBeVisible({timeout:8000});
+    await page.getByText("Activity diagnostics",{exact:true}).click();
+    await page.getByRole("button",{name:"Channel connected",exact:true}).click();
+    const activity = page.getByLabel("Actual avatar activity");
+    await expect(activity).toHaveText("idle");
+    await page.getByRole("button",{name:"Incoming message",exact:true}).click();
+    await expect(activity).toHaveText("phone");
+    await page.getByRole("button",{name:"Reply processing",exact:true}).click();
+    await expect(activity).toHaveText("typing");
+    await page.getByRole("button",{name:"Resync session",exact:true}).click();
+    await expect(activity).toHaveText("typing");
+    await page.getByRole("button",{name:"dance",exact:true}).click();
+    await expect(activity).toHaveText("dance");
+    await page.getByRole("button",{name:"Stop",exact:true}).click();
+    await expect(activity).toHaveText("idle");
+    console.log("Presence: enabling audio");
+    await page.getByRole("button",{name:"Enable voice"}).click();
+    await expect(page.getByText("Voice ready",{exact:true})).toBeVisible();
+    await page.getByRole("textbox",{name:"Message",exact:true}).fill("Voice and avatar check");
+    await page.getByRole("button",{name:"Send",exact:true}).click();
+    console.log("Presence: checking voice and mouth");
+    await expect(page.getByText("Speaking · offline fixture")).toBeVisible({timeout:10000});
+    await expect(page.locator("canvas")).toHaveAttribute("data-speaking","true");
+    await page.getByRole("button",{name:"Stop",exact:true}).click();
+    await expect(page.locator("canvas")).toHaveAttribute("data-speaking","false");
+    console.log("Presence: checking notes and character isolation");
+    await page.getByText("Reviewed memories",{exact:true}).click();
+    await page.getByRole("textbox",{name:"Memory note"}).fill("Aster specific note");
+    await page.getByRole("button",{name:"Save note"}).click();
+    await expect(page.getByText("Aster specific note",{exact:true})).toBeVisible();
+    const character=page.getByRole("combobox",{name:"Character",exact:true});
+    await character.selectOption({label:"Rowan"});
+    await expect(character.locator("option:checked")).toHaveText("Rowan");
+    await expect(page.getByText("Aster specific note",{exact:true})).toHaveCount(0);
+    await expect(page.getByText("Voice and avatar check")).toHaveCount(0);
+    await character.selectOption({label:"Aster"});
+    await expect(character.locator("option:checked")).toHaveText("Aster");
+    await expect(page.getByText("Aster specific note",{exact:true})).toBeVisible();
+    await expect(page.getByText("Voice and avatar check")).toBeVisible();
+    if(process.env.REFLECTION_TEST_SCREENSHOT)await page.screenshot({path:process.env.REFLECTION_TEST_SCREENSHOT});
+  } catch (error) {
+    console.log("Presence failed:",error instanceof Error?error.message:error);
+    throw error;
+  } finally {
+    console.log("Presence: closing");
+    const child=app.process();
+    const watchdog=setTimeout(()=>{if(child.exitCode===null)child.kill();},5000);
+    try{await app.close();}finally{clearTimeout(watchdog);}
+    await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+    console.log("Presence: closed");
+  }
+});
+
+test("uses the chosen loopback route and a Windows-protected provider key",async()=>{
+  test.skip(process.platform!=="win32","Windows-protected storage is only enabled on Windows.");
+  const {createServer}=await import("node:http");
+  const dir=await mkdtemp(join(tmpdir(),"open-companion-providers-"));
+  const requests:Array<{url:string|undefined;auth:string|undefined;body:unknown}>=[];
+  const server=createServer(async(req,res)=>{
+    try {
+      const chunks:Buffer[]=[];
+      for await(const part of req)chunks.push(Buffer.from(part));
+      const body=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      requests.push({url:req.url,auth:req.headers.authorization,body});
+      res.writeHead(200,{"Content-Type":"text/event-stream"});
+      if (body.messages?.at(-1)?.content === "Switch while this turn streams") {
+        res.write('data: {"choices":[{"delta":{"content":"Keep this partial reply."}}]}\n\n');
+        return; // The character switch must interrupt a pending read.
+      }
+      res.end('data: {"choices":[{"delta":{"content":"Reply from the selected local route."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    } catch {res.writeHead(400);res.end();}
+  });
+  await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+  const address=server.address();
+  if(!address||typeof address==="string")throw Error("Fixture did not bind to loopback.");
+  const launch=()=>electron.launch({
+    executablePath:process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,args,timeout:10000,
+    env:{...Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string] => entry[1]!==undefined)),
+      LM_STUDIO_API_KEY:"",OPEN_COMPANION_TEST_DATA:dir},
+  });
+  try{
+    let app=await launch();
+    try{
+      const page=await app.firstWindow();
+      await page.getByText("Provider keys",{exact:true}).click();
+      await page.getByRole("combobox",{name:"Key for"}).selectOption("lmstudio");
+      await page.getByLabel("Provider API key",{exact:true}).fill("local-fixture-key");
+      await page.getByRole("button",{name:"Save provider key"}).click();
+      await expect(page.getByText("An encrypted key is saved.")).toBeVisible();
+      const sealed=await readFile(join(dir,"provider-keys","lmstudio.sealed"));
+      expect(sealed.includes(Buffer.from("local-fixture-key"))).toBe(false);
+      expect(sealed.includes(Buffer.from("local-fixture-key","utf16le"))).toBe(false);
+      expect(requests).toHaveLength(0);
+      await page.getByText("Character settings",{exact:true}).click();
+      await page.getByRole("combobox",{name:"Dialogue provider"}).selectOption("lmstudio");
+      await page.getByLabel("Exact model ID").fill("fixture-model");
+      await page.getByLabel("LM Studio port").fill(String(address.port));
+      await page.getByRole("button",{name:"Save character settings"}).click();
+      await expect(page.getByText("lmstudio · fixture-model",{exact:true})).toBeVisible();
+      await page.getByRole("button",{name:"Enable voice"}).click();
+      await page.getByRole("textbox",{name:"Message",exact:true}).fill("First loopback turn");
+      await page.getByRole("button",{name:"Send",exact:true}).click();
+      await expect(page.getByText("Reply from the selected local route.",{exact:true})).toHaveCount(1);
+      await expect(page.getByText("Text only · no speech configured for this reply",{exact:true})).toBeVisible();
+      expect(requests[0]).toMatchObject({url:"/v1/chat/completions",auth:"Bearer local-fixture-key",
+        body:{model:"fixture-model",stream:true,messages:expect.arrayContaining([{role:"user",content:"First loopback turn"}])}});
+    }finally{await app.close();}
+    app=await launch();
+    try{
+      const page=await app.firstWindow();
+      await expect(page.getByText("lmstudio · fixture-model",{exact:true})).toBeVisible();
+      await expect(page.getByText("First loopback turn",{exact:true})).toBeVisible();
+      await page.getByText("Provider keys",{exact:true}).click();
+      await page.getByRole("combobox",{name:"Key for"}).selectOption("lmstudio");
+      await expect(page.getByText("An encrypted key is saved.")).toBeVisible();
+      await page.getByRole("button",{name:"Remove saved key"}).click();
+      await expect(page.getByText("Saved provider key removed.")).toBeVisible();
+      await page.getByRole("textbox",{name:"Message",exact:true}).fill("Second loopback turn");
+      await page.getByRole("button",{name:"Send",exact:true}).click();
+      await expect(page.getByText("Reply from the selected local route.",{exact:true})).toHaveCount(2);
+      expect(requests).toHaveLength(2);
+      expect(requests[1]?.auth).toBeUndefined();
+
+      const character=page.getByRole("combobox",{name:"Character",exact:true});
+      await page.getByRole("textbox",{name:"Message",exact:true}).fill("Switch while this turn streams");
+      await page.getByRole("button",{name:"Send",exact:true}).click();
+      await expect(page.getByText("Keep this partial reply.",{exact:true})).toBeVisible();
+      await character.selectOption({label:"Rowan"});
+      await expect(character.locator("option:checked")).toHaveText("Rowan");
+      await expect(page.getByText("Keep this partial reply.",{exact:true})).toHaveCount(0);
+      await expect(page.getByText("Offline mock conversation",{exact:true})).toBeVisible();
+      await character.selectOption({label:"Aster"});
+      await expect(page.locator('li[data-status="interrupted"]').filter({hasText:"Keep this partial reply."})).toBeVisible();
+      await expect(page.getByText("lmstudio · fixture-model",{exact:true})).toBeVisible();
+      expect(requests).toHaveLength(3);
+
+    }finally{await app.close();}
+  }finally{
+    server.closeAllConnections();
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+    await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  }
+});
+
+test("pins the development choice to OpenRouter Free and leaves the other character offline",async()=>{
+  const dir=await mkdtemp(join(tmpdir(),"open-companion-free-"));
+  const app=await electron.launch({
+    executablePath:process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,args,timeout:10000,
+    env:{...Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string] => entry[1]!==undefined)),
+      OPENROUTER_API_KEY:"",OPEN_COMPANION_TEST_DATA:dir},
+  });
+  try{
+    const page=await app.firstWindow();
+    await expect(page.getByText("Offline mock conversation",{exact:true})).toBeVisible();
+    await page.getByText("Character settings",{exact:true}).click();
+    await page.getByRole("combobox",{name:"Dialogue provider",exact:true}).selectOption("openrouter-free");
+    const model=page.getByLabel("Exact model ID",{exact:true});
+    await expect(model).toHaveValue("openrouter/free");
+    await expect(model).not.toBeEditable();
+    await page.getByRole("button",{name:"Save character settings"}).click();
+    await expect(page.getByText("OpenRouter Free · openrouter/free",{exact:true})).toBeVisible();
+    const message=page.getByRole("textbox",{name:"Message",exact:true});
+    await message.fill("Synthetic test; no request without a key");
+    await page.getByRole("button",{name:"Send",exact:true}).click();
+    await expect(page.getByRole("alert")).toHaveText("Add an OpenRouter key under Provider keys to use OpenRouter Free.");
+    await page.getByRole("combobox",{name:"Character",exact:true}).selectOption({label:"Rowan"});
+    await expect(page.getByText("Offline mock conversation",{exact:true})).toBeVisible();
+    await expect(page.getByText("Synthetic test; no request without a key",{exact:true})).toHaveCount(0);
+  }finally{
+    await app.close();
+    await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  }
+});
+
+test("keeps the current avatar when a candidate fails and persists valid independent choices", async () => {
+  const {writeFile}=await import("node:fs/promises");
+  const {standInVrm}=await import("../fixtures/avatar/stand-in");
+  const dir=await mkdtemp(join(tmpdir(),"open-companion-avatar-"));
+  const good=join(dir,"good.vrm");
+  const bad=join(dir,"no-geometry.vrm");
+  const legacy=join(dir,"legacy.vrm");
+  await writeFile(legacy,new Uint8Array(standInVrm("Legacy avatar",{legacy:true,mouth:true,textured:true})));
+  await writeFile(good,new Uint8Array(standInVrm("Fixture avatar",{mouth:true,textured:true})));
+  await writeFile(bad,new Uint8Array(standInVrm("Broken candidate",{empty:true})));
+  const launch=()=>electron.launch({
+    executablePath:process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
+    args,timeout:10000,env:{...Object.fromEntries(Object.entries(process.env).filter((entry):entry is [string,string]=>entry[1]!==undefined)),OPEN_COMPANION_TEST_DATA:join(dir,"data")},
+  });
+  try {
+    let app=await launch();
+    try {
+      const page=await app.firstWindow();
+      const selectFile=(file:string)=>app.evaluate(({dialog},path)=>{
+        dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]});
+      },file);
+      page.on("console", message => {
+        if (message.type()==="error") console.log("Avatar renderer:", message.text());
+      });
+      const importButton=page.getByRole("button",{name:"Import VRM",exact:true});
+      const selectedAvatar=page.getByText("Fixture avatar · Reflection fixtures · 1 mouth target",{exact:true});
+      await expect(page.getByText("Pip · built-in demonstration avatar")).toBeVisible();
+      await selectFile(good);
+      await importButton.click();
+      await expect(selectedAvatar).toBeVisible();
+      await page.getByText("3D diagnostics",{exact:true}).click();
+      await expect(page.getByLabel("Mouth").locator("option")).toHaveText(["sil","aa"]);
+      await page.getByText("Activity diagnostics",{exact:true}).click();
+      await page.getByRole("button",{name:"dance",exact:true}).click();
+      await expect(page.locator("canvas")).toHaveAttribute("data-activity","dance");
+      await page.getByRole("button",{name:"Stop",exact:true}).click();
+      await expect(page.locator("canvas")).toHaveAttribute("data-activity","none");
+      await selectFile(bad);
+      await importButton.click();
+      await expect(page.getByRole("alert")).toContainText("Invalid avatar dimensions");
+      await expect(selectedAvatar).toBeVisible();
+      const character=page.getByRole("combobox",{name:"Character",exact:true});
+      await character.selectOption({label:"Rowan"});
+      await expect(page.getByText("Pip · built-in demonstration avatar")).toBeVisible();
+      await selectFile(legacy);
+      await importButton.click();
+      await expect(page.getByText("Legacy avatar · Reflection fixtures · 1 mouth target",{exact:true})).toBeVisible();
+      await page.getByText("3D diagnostics",{exact:true}).click();
+      await expect(page.getByLabel("Mouth").locator("option")).toHaveText(["sil","aa"]);
+      await character.selectOption({label:"Aster"});
+      await expect(selectedAvatar).toBeVisible();
+    } finally { await app.close(); }
+    app=await launch();
+    try {
+      await expect((await app.firstWindow()).getByText("Fixture avatar · Reflection fixtures · 1 mouth target",{exact:true})).toBeVisible();
+    } finally { await app.close(); }
+  } finally { await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100}); }
+});
+
+test("speaks a completed reply with the Windows voice and no provider key", async () => {
+  test.skip(process.platform !== "win32", "Windows voice uses the built-in desktop speech engine.");
+  const dir = await mkdtemp(join(tmpdir(), "reflection-windows-voice-"));
+  const audit = join(dir, "network.log");
+  const app = await electron.launch({
+    executablePath: process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
+    args, timeout: 10000, env: { ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+      OPEN_COMPANION_TEST_DATA: dir, OPEN_COMPANION_NETWORK_AUDIT: audit, OPENAI_SPEECH_API_KEY: "" },
+  });
+  try {
+    const page = await app.firstWindow();
+    await page.getByText("Character settings", { exact: true }).click();
+    await page.getByLabel("Speak replies with Windows voice (offline)").check();
+    await page.getByRole("button", { name: "Save character settings" }).click();
+    await expect(page.getByLabel("Speak replies with Windows voice (offline)")).toBeChecked();
+    await page.getByRole("button", { name: "Enable voice" }).click();
+    await page.getByRole("textbox", { name: "Message", exact: true }).fill("Try the installed Windows desktop voice.");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByText("Speaking · Windows voice", { exact: true })).toBeVisible({ timeout: 18000 });
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(page.locator("canvas")).toHaveAttribute("data-speaking", "false");
+    expect(await readFile(audit, "utf8")).toBe("");
+  } finally {
+    await app.close();
+    await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+});

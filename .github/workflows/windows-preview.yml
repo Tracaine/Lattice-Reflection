@@ -1,0 +1,46 @@
+name: Windows preview
+on:
+  push:
+    branches: [rook/desktop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm check:boundaries
+      - run: pnpm test
+      - run: pnpm build:test
+      - run: node tools/package-windows.mjs
+      - name: Verify the packaged app through its Windows executable
+        shell: pwsh
+        run: |
+          $env:REFLECTION_TEST_ELECTRON = (Resolve-Path "apps/desktop/dist/windows/Lattice-Reflection/Lattice-Reflection.exe").Path
+          $env:REFLECTION_TEST_PACKAGED = "1"
+          $env:REFLECTION_TEST_SOFTWARE_GL = "1"
+          $env:REFLECTION_TEST_FAKE_AUDIO = "1"
+          pnpm --filter @open-companion/desktop e2e
+      - name: Print test context on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem apps/desktop/dist/test-results -Filter error-context.md -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName }
+      - name: Zip portable app
+        shell: pwsh
+        run: Compress-Archive -Path apps/desktop/dist/windows/Lattice-Reflection -DestinationPath apps/desktop/dist/Lattice-Reflection-Windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lattice-Reflection-Windows-x64
+          path: apps/desktop/dist/Lattice-Reflection-Windows-x64.zip
+          if-no-files-found: error

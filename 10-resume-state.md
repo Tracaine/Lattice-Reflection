@@ -1,5 +1,15 @@
 # Continuation state
 
+## Current implementation state, 2026-11-04
+
+WRK-001 and WRK-002 are verified. WRK-003 is complete at the desktop text slice. The Windows fixes are in `9256303` and the original Windows evidence is in `d869d09`, both on `feature/open-companion`. Windows Playwright passed 1/1, including progressive mock text and transcript recovery after restart. Bill also opened the app manually and observed the saved exchange. See [WRK-003 evidence](evidence/WRK-003/result.md).
+
+The Electron default-session HTTP(S)/WebSocket audit was empty. Process-wide outbound auditing and operation under OS-level network denial remain open. M0 is still in progress.
+
+WRK-004 and WRK-005 are implemented and fixture-tested. Windows graphics, AudioWorklet and hardware measurements are pending. Follow the [Windows handoff](evidence/WRK-005/result.md#windows-hardware-handoff). WRK-019 requires verified WRK-004. WRK-006 requires both packages and has not started.
+
+## Original design handoff (historical)
+
 ART-012. Blueprint revision 1, design version 0.1, draft for review. This is a continuation cache; a future agent must reconcile it with the actual repository and evidence.
 
 ## Verified baseline

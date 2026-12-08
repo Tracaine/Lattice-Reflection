@@ -126,7 +126,7 @@ it("migrates an existing database, preserves archived revisions, and deletes onl
   // Build the on-disk shape from before conversation history existed.
   const v1=new DatabaseSync(path);
   v1.exec(`DROP TABLE desktop_current_character; DROP TABLE desktop_last_conversation;
-    DROP TABLE desktop_hidden_message; DROP TABLE desktop_archived_message; DELETE FROM schema_migrations WHERE version=2;`);
+    DROP TABLE desktop_hidden_message; DROP TABLE desktop_archived_message; DROP TABLE desktop_connections; DELETE FROM schema_migrations WHERE version>1;`);
   v1.close();
   const store=new CompanionStore(path);
   try{

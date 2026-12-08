@@ -62,3 +62,12 @@ export const conversationHistoryMigration = `
   ) STRICT;
   CREATE INDEX desktop_archived_scope ON desktop_archived_message(conversationId, archivedAtMs);
 `;
+
+export const providerConnectionsMigration = `
+  CREATE TABLE desktop_connections (
+    slot TEXT PRIMARY KEY CHECK(slot IN ('lmstudio','compatible')),
+    revision INTEGER NOT NULL CHECK(revision>=1),
+    baseUrl TEXT NOT NULL,
+    bearer INTEGER NOT NULL CHECK(bearer IN (0,1))
+  ) STRICT;
+`;

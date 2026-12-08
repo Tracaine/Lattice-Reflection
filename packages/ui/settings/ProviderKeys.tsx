@@ -1,9 +1,9 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import type { CredentialReply, CredentialStatus, ProviderSlot } from "../../contracts/credentials";
 
-const labels:Record<ProviderSlot,string>={openai:"OpenAI dialogue",openrouter:"OpenRouter dialogue",lmstudio:"LM Studio (optional)",speech:"OpenAI speech and transcription"};
-type CredentialCommand=(op:"status"|"save"|"remove",slot?:ProviderSlot,value?:string)=>Promise<CredentialReply>;
-export function ProviderKeys({command,disabled}:{command:CredentialCommand; disabled:boolean}) {
+const labels:Record<ProviderSlot,string>={openai:"OpenAI dialogue",openrouter:"OpenRouter dialogue",lmstudio:"LM Studio (optional)",compatible:"Compatible endpoint",speech:"OpenAI speech and transcription"};
+type CredentialCommand=(op:"status"|"save"|"remove",slot?:ProviderSlot,value?:string,scope?:string)=>Promise<CredentialReply>;
+export function ProviderKeys({command,disabled,endpoints}:{command:CredentialCommand; disabled:boolean;endpoints?:Partial<Record<ProviderSlot,string>>}) {
   const [open,setOpen]=useState(false);
   const [slot,select]=useState<ProviderSlot>("openai");
   const [status,setStatus]=useState<CredentialStatus>();
@@ -20,7 +20,7 @@ export function ProviderKeys({command,disabled}:{command:CredentialCommand; disa
   async function run(op:"save"|"remove",key?:string) {
     if(busy||disabled)return;
     setBusy(true);setResult("");
-    try { const r=await command(op,slot,key); if(r.status)setStatus(r.status);setResult(r.error??r.message??""); }
+    try { const r=await command(op,slot,key,endpoints?.[slot]); if(r.status)setStatus(r.status);setResult(r.error??r.message??""); }
     catch {setResult("Could not update key storage.");} finally{setBusy(false);}
   }
   function submit(event:FormEvent<HTMLFormElement>) {
@@ -31,7 +31,7 @@ export function ProviderKeys({command,disabled}:{command:CredentialCommand; disa
     if(key)void run("save",key);
   }
   return <details onToggle={e=>setOpen(e.currentTarget.open)}><summary>Provider keys</summary>
-    <p>The offline demo needs no key. Dialogue and speech are separate. Saved keys stay protected by this Windows account and are excluded from chat backups. Adding a key does not send a request.</p>
+    <p>The offline demo needs no key. Dialogue and speech are separate. Saved keys stay protected by this Windows account and are excluded from chat backups. Adding a key does not send a request. Keys for configured endpoints are kept separate and bound to that exact address.</p>
     <form onSubmit={submit}>
       <label htmlFor={id+"-slot"}>Key for</label>
       <select id={id+"-slot"} value={slot} disabled={busy} onChange={e=>select(e.target.value as ProviderSlot)}>

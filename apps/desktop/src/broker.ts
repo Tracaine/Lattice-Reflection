@@ -12,6 +12,8 @@ import { speakWindows } from "../../../packages/speech/adapters/windows";
 import { openAISpeech } from "../../../packages/speech/adapters/openai";
 import type { ProviderSlot } from "../../../packages/contracts/credentials";
 import { MockSession } from "../../../packages/core/session";
+import { compatibleBaseUrl } from "../../../packages/inference/adapters/compatible/url";
+import { RouteConfigurationError } from "../../../packages/inference/routing";
 import { resolvePreviewRoute } from "./main/preview-route";
 import { previewLog } from "./main/preview-log";
 
@@ -35,8 +37,10 @@ const logPath = join(dirname(path), "preview-diagnostics.jsonl");
 previewLog(logPath, "broker.started");
 const resolved = resolvePreviewRoute(config, mockRoute, 1, profile.id, channel.id);
 const routeSchema = z.strictObject({
-  kind:z.enum(["mock","openai","openrouter","lmstudio"]), model:z.string().trim().max(200),
-  port:z.number().int().min(1).max(65535), buffered:z.boolean(), speech:z.boolean(), localVoice:z.boolean().optional(), voice:z.string().regex(/^[a-z0-9_-]{1,40}$/i),
+  kind:z.enum(["mock","openai","openrouter","lmstudio","compatible"]), model:z.string().trim().max(200),
+  port:z.number().int().min(1).max(65535), buffered:z.boolean(), speech:z.boolean(), localVoice:z.boolean().optional(), voice:z.string().regex(/^[a-z0-9_-]{1,80}$/i),
+  maxOutputTokens:z.number().int().min(1).max(32768).optional(),contextWindowTokens:z.number().int().min(512).max(262144).optional(),
+  historyMessages:z.number().int().min(0).max(98).optional(),temperature:z.number().min(0).max(2).optional(),
 });
 const defaultSettings = {...mockRoute, speech:false, voice:"alloy"};
 const routeFor = (id: string) => {
@@ -48,6 +52,9 @@ const op = z.discriminatedUnion("op", [
   z.strictObject({op:z.literal("load")}),
   z.strictObject({op:z.literal("visual.simulate"), event:z.enum(["connected","incoming","reply_processing","reply_sent"])}),
   z.strictObject({op:z.literal("select"), characterId:id}),
+  z.strictObject({op:z.literal("character.create"),name:z.string().trim().min(1).max(80)}),
+  z.strictObject({op:z.literal("connection.put"),slot:z.enum(["lmstudio","compatible"]),
+    expectedRevision:z.number().int().min(0),baseUrl:z.string().max(512),bearer:z.boolean()}),
   z.strictObject({op:z.literal("conversations.search"), characterId:id, query:z.string().max(200)}),
   z.strictObject({op:z.literal("conversation.new"), conversationId:id}),
   z.strictObject({op:z.literal("conversation.select"), conversationId:id, targetId:id}),
@@ -65,20 +72,20 @@ const op = z.discriminatedUnion("op", [
 const scopeFor = (characterId:string, conversationId:string) => ({
   characterId, conversationId, channelId:channel.id, avatarId:store.getProfile(characterId).avatarId,
 });
-const envKeys:Record<ProviderSlot,string> = {
+const envKeys:Partial<Record<ProviderSlot,string>> = {
   openai:"OPENAI_API_KEY",openrouter:"OPENROUTER_API_KEY",lmstudio:"LM_STUDIO_API_KEY",speech:"OPENAI_SPEECH_API_KEY",
 };
 const keyRequests=new Map<string,(value?:string,error?:boolean)=>void>();
-const providerKey = (slot:ProviderSlot) => new Promise<string|undefined>((resolve,reject)=>{
+const providerKey = (slot:ProviderSlot,scope?:string) => new Promise<string|undefined>((resolve,reject)=>{
   const id=randomUUID();
   const finish=(value?:string,error?:boolean)=>{
     clearTimeout(timer);keyRequests.delete(id);
     if(error)reject(new Error("Could not unlock the saved provider key."));
-    else resolve(value??process.env[envKeys[slot]]);
+    else {const env=envKeys[slot];resolve(value??(!scope&&env?process.env[env]:undefined));}
   };
   const timer=setTimeout(()=>finish(undefined,true),5000);
   keyRequests.set(id,finish);
-  process.parentPort.postMessage({type:"credentials.resolve",id,slot});
+  process.parentPort.postMessage({type:"credentials.resolve",id,slot,scope});
 });
 const hello = z.strictObject({
   protocol: z.literal("companion"), supportedVersions: z.tuple([z.literal(1)]),
@@ -94,19 +101,24 @@ const session = new MockSession(store, {
   broadcast(message);
   if(message.kind==="turn.finished")management();
 }, id => {
-  const settings = routeFor(id);
-  const selected = resolvePreviewRoute(config, settings, store.getProfile(id).revision, id, channel.id);
-  const kind = settings.kind;
-  const backend = kind === "mock" ? builtinMock(selected) :
-    directBackend({ ...settings, model: selected.profile.modelId, buffered: !selected.profile.capabilities.streaming },
-      () => providerKey(kind));
-  return { backend, selection: selected };
+  const settings=routeFor(id);
+  const configured=store.listConnections().find(connection=>connection.slot===settings.kind);
+  if(settings.kind==="compatible"&&!configured)throw new RouteConfigurationError("missing_route","Save the compatible API base under Provider connections.");
+  const route={...settings,...configured?{baseUrl:configured.baseUrl,bearer:configured.bearer}:{}};
+  const selected=resolvePreviewRoute(config,route,store.getProfile(id).revision,id,channel.id,configured?.revision);
+  const kind=settings.kind;
+  if(kind==="mock")return {backend:builtinMock(selected),selection:selected,historyMessages:settings.historyMessages??20};
+  const address=selected.connection.baseUrl;
+  const key = configured ? configured.bearer && address ? ()=>providerKey(kind,address) : undefined : ()=>providerKey(kind);
+  const backend=directBackend({...route,model:selected.profile.modelId,buffered:!selected.profile.capabilities.streaming,
+    maxOutputTokens:selected.parameters.maxOutputTokens,contextWindowTokens:selected.profile.capabilities.contextWindowTokens},key);
+  return {backend,selection:selected,historyMessages:settings.historyMessages??20};
 });
 let media: {id:string;controller:AbortController} | null = null;
 const mediaCancel = () => { media?.controller.abort(); media = null; };
 const management = () => {
   const selected = session.selected;
-  broadcast({ type:"desktop.state", profiles: config.characters.map(item=>store.getProfile(item.id)),
+  broadcast({ type:"desktop.state", profiles: store.listProfiles(),connections:store.listConnections(),
     settings:routeFor(selected), memories:store.memories(selected), selected,
     conversationId:session.conversationId,conversations:store.listConversations(selected) });
 };
@@ -119,9 +131,26 @@ const manage = async (value:unknown, post:(value:unknown)=>void, surface:string)
   const current = scopeFor(session.selected,session.conversationId);
   if (cmd.op === "load") { management(); return; }
   if (cmd.op === "visual.simulate") { session.simulateChannel(cmd.event); return; }
+  if(cmd.op==="character.create"){
+    if(session.running){post({type:"desktop.error",message:"Stop the active reply before creating a character."});return;}
+    const created=store.createCharacter(cmd.name,channel.id);
+    mediaCancel();
+    session.select(scopeFor(created.profile.id,created.conversationId),management);
+    previewLog(logPath,"character.changed","created");
+    return;
+  }
+  if(cmd.op==="connection.put"){
+    try {
+      const baseUrl=compatibleBaseUrl(cmd.baseUrl,cmd.slot==="lmstudio");
+      store.saveConnection(cmd.slot,cmd.expectedRevision,baseUrl,cmd.bearer);
+    }catch(error){
+      post({type:"desktop.error",message:error instanceof Error && !(error as NodeJS.ErrnoException).code ? error.message:"Could not save the provider connection."});return;
+    }
+    previewLog(logPath,"provider.configured",cmd.slot);
+    management();return;
+  }
   if (cmd.op === "select") {
-    const target=config.characters.find(item=>item.id===cmd.characterId);
-    if(!target)throw new Error("Unknown character.");
+    const target=store.getProfile(cmd.characterId);
     const id=store.lastConversation(target.id);
     if(!id)throw new Error("Conversation unavailable.");
     mediaCancel();
@@ -156,7 +185,10 @@ const manage = async (value:unknown, post:(value:unknown)=>void, surface:string)
     return;
   }
   if (cmd.op === "profile") {
-    if (cmd.settings.kind!=="mock" && !cmd.settings.model) throw new Error("Enter an exact model ID.");
+    if (cmd.settings.kind!=="mock" && !cmd.settings.model) {post({type:"desktop.error",message:"Enter an exact model ID."});return;}
+    if((cmd.settings.maxOutputTokens??1024)>=(cmd.settings.contextWindowTokens??8192)){
+      post({type:"desktop.error",message:"Output limit must be smaller than the context window."});return;
+    }
     try {
       if (cmd.characterId !== current.characterId) throw new StorageConflict("You switched characters before saving.");
       store.saveDesktopProfile(cmd.characterId,cmd.expectedRevision,

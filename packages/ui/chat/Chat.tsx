@@ -11,10 +11,11 @@ import { DialogueAudio, neutralFace, hasMockUtterance, mockSpeech } from "../../
 import { Stage, type StageHandle } from "../stage/Stage";
 import { AudioDiagnostic } from "../stage/AudioDiagnostic";
 
-type Settings = {kind:"mock"|"openai"|"openrouter"|"lmstudio";model:string;port:number;buffered:boolean;speech:boolean;localVoice?:boolean;voice:string};
+type Settings = {kind:"mock"|"openai"|"openrouter"|"lmstudio"|"compatible";model:string;port:number;buffered:boolean;speech:boolean;localVoice?:boolean;voice:string;maxOutputTokens?:number;contextWindowTokens?:number;historyMessages?:number;temperature?:number};
 type SavedConversation = {id:string;title:string;archived:boolean};
 type ArchivedMessage = {cursor:number;editId:string;messageId:string;role:"user"|"assistant";text:string;revision:number;archivedAtMs:number};
-type DesktopState = {conversationId:string;conversations:SavedConversation[];type:"desktop.state";profiles:CharacterProfile[];selected:string;settings:Settings;memories:Array<{id:string;text:string}>};
+type SavedConnection = {slot:"lmstudio"|"compatible";baseUrl:string;bearer:boolean;revision:number};
+type DesktopState = {connections:SavedConnection[];conversationId:string;conversations:SavedConversation[];type:"desktop.state";profiles:CharacterProfile[];selected:string;settings:Settings;memories:Array<{id:string;text:string}>};
 type Wire = { port: MessagePort; welcome: Welcome; snapshot: Snapshot };
 type AvatarResult = {bytes?:ArrayBuffer|null;error?:string;cancelled?:boolean;token?:string};
 declare global {
@@ -32,7 +33,7 @@ declare global {
     onVoiceState(listener:(enabled:boolean)=>void):()=>void;
     onHostAction(listener:(action:string)=>void):()=>void;
     avatar(op:"load"|"choose"|"clear"|"commit"|"discard",id:string,token?:string):Promise<AvatarResult>;
-    credentials(op:"status"|"save"|"remove",slot?:ProviderSlot,value?:string):Promise<CredentialReply>;
+    credentials(op:"status"|"save"|"remove",slot?:ProviderSlot,value?:string,scope?:string):Promise<CredentialReply>;
     backup?():Promise<{message?:string;error?:string}>;restore?():Promise<{message?:string;error?:string}>;
   } }
 }
@@ -49,6 +50,7 @@ function DialogueFields({settings}:{settings:Settings}) {
       <option value="mock">Offline mock</option>
       <option value={OPENROUTER_FREE_PRESET}>OpenRouter Free (development)</option>
       <option value="lmstudio">LM Studio (this PC)</option>
+      <option value="compatible">Compatible endpoint</option>
       <option value="openai">OpenAI (custom model)</option>
       <option value="openrouter">OpenRouter (custom model)</option>
     </select>
@@ -80,6 +82,7 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
   const [confirmDelete,setConfirmDelete]=useState(false);
   const [editing,setEditing]=useState<string|null>(null);
   const revisionCommandId=useRef<string|null>(null);
+  const [newCharacter,setNewCharacter]=useState("");
   const [settingsOpen,setSettingsOpen]=useState(()=>location.search==="?settings=1");
   const settingsPanel=useRef<HTMLDetailsElement|null>(null);
   const hostAction=useRef<(action:string)=>void>(()=>{});
@@ -524,7 +527,40 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
           <button type="button" disabled={pending} onClick={()=>capture.current?capture.current.stop(true):void record()}>{recording?"Stop recording":"Start recording"}</button>
           <button type="button" disabled={pending} onClick={cancelCapture}>Cancel microphone</button>
         </>;
+  const connections=state?.connections??[];
   const settings = selected&&state&&<>
+        <details><summary>Characters</summary>
+          <form onSubmit={e=>{
+            e.preventDefault();
+            if(!newCharacter.trim()||!ready||pending)return;
+            setProblem("");manage({op:"character.create",name:newCharacter});setNewCharacter("");
+          }}>
+            <label>New character name <input required maxLength={80} value={newCharacter} onChange={e=>setNewCharacter(e.target.value)}/></label>
+            <button disabled={!ready||pending||!newCharacter.trim()}>Create character</button>
+          </form>
+          <p>New characters start with their own chat and the built-in avatar. Import a VRM in Character settings.</p>
+        </details>
+        <details><summary>Provider connections</summary>
+          <p>Connections are shared. Character settings choose a provider, its exact model and a voice. A failed provider never switches to another one.</p>
+          <p>OpenAI and OpenRouter use their official endpoints. Mock is offline.</p>
+          {(["lmstudio","compatible"] as const).map(slot=>{
+            const connection=connections.find(item=>item.slot===slot);
+            const label=slot==="lmstudio"?"LM Studio":"Compatible";
+            return <form key={slot+":"+connection?.revision} onSubmit={e=>{
+              e.preventDefault();setProblem("");
+              const fields=new FormData(e.currentTarget);
+              manage({op:"connection.put",slot,expectedRevision:connection?.revision??0,
+                baseUrl:String(fields.get("baseUrl")??""),bearer:fields.has("bearer")});
+            }}>
+              <label>{label} API base <input name="baseUrl" required maxLength={512}
+                defaultValue={connection?.baseUrl??(slot==="lmstudio"?"http://127.0.0.1:1234/v1":"")}
+                placeholder={slot==="lmstudio"?"http://127.0.0.1:1234/v1":"https://provider.example/v1"}/></label>
+              <label><input name="bearer" type="checkbox" defaultChecked={connection?.bearer}/> Require saved {label} key</label>
+              <button>Save {label} connection</button>
+            </form>;
+          })}
+          <p>Enter the API base, without /chat/completions. Only loopback HTTP or HTTPS is allowed. LM Studio stays on this PC. Saving its shared connection replaces the old per-character port for new turns.</p>
+        </details>
         <details ref={settingsPanel} open={settingsOpen} onToggle={e=>setSettingsOpen(e.currentTarget.open)}><summary>Character settings</summary>
           {!presentation&&<div className="row">
             <button disabled={pending||recording} onClick={()=>window.companionHost.hostAction("avatar.choose")}>Import VRM</button>
@@ -535,25 +571,33 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
             e.preventDefault();const f=new FormData(e.currentTarget);const str=(k:string)=>String(f.get(k)??"");
             const free=str("provider")===OPENROUTER_FREE_PRESET;
             manage({op:"profile",characterId:selected.id,expectedRevision:selected.revision,name:str("name"),biography:str("bio"),instructions:str("instructions"),
-              settings:{kind:free?"openrouter":str("provider"),model:free?OPENROUTER_FREE_MODEL:str("model"),port:Number(str("port")),buffered:f.has("buffered"),speech:f.has("speech"),localVoice:f.has("localVoice"),voice:str("voice")}});
+              settings:{kind:free?"openrouter":str("provider"),model:free?OPENROUTER_FREE_MODEL:str("model"),port:f.has("port")?Number(str("port")):state.settings.port,buffered:f.has("buffered"),speech:f.has("speech"),
+                localVoice:f.has("localVoice"),voice:str("voice"),maxOutputTokens:Number(str("output")),contextWindowTokens:Number(str("context")),
+                historyMessages:Number(str("history")), ...(str("temperature")?{temperature:Number(str("temperature"))}:{})}});
             setProblem("");
           }}>
             <label>Name <input name="name" defaultValue={selected.name} maxLength={80} required/></label>
             <label>Biography <textarea name="bio" defaultValue={selected.biography} maxLength={6000}/></label>
             <label>Conversation instructions <textarea name="instructions" defaultValue={selected.instructions} maxLength={12000}/></label>
             <DialogueFields settings={state.settings}/>
-            <label>LM Studio port <input name="port" type="number" min="1" max="65535" defaultValue={state.settings.port} required/></label>
+            {!connections.some(item=>item.slot==="lmstudio")&&
+              <label>LM Studio port <input name="port" type="number" min="1" max="65535" defaultValue={state.settings.port} required/></label>}
+            <label>Max output tokens <input name="output" type="number" min="1" max="32768" defaultValue={state.settings.maxOutputTokens??1024} required/></label>
+            <label>Context budget (tokens, estimated) <input name="context" type="number" min="512" max="262144" defaultValue={state.settings.contextWindowTokens??8192} required/></label>
+            <label>Recent messages for context <input name="history" type="number" min="0" max="98" defaultValue={state.settings.historyMessages??20} required/></label>
+            <label>Temperature (blank uses provider default) <input name="temperature" type="number" min="0" max="2" step=".01" defaultValue={state.settings.temperature??""}/></label>
             <label><input type="checkbox" name="buffered" defaultChecked={state.settings.buffered}/> Buffered provider response</label>
             <label><input type="checkbox" name="localVoice" defaultChecked={state.settings.localVoice}/> Speak replies with Windows voice (offline)</label>
             <label><input type="checkbox" name="speech" defaultChecked={state.settings.speech}/> Enable independent OpenAI speech (may incur API charges)</label>
-            <label>Speech voice ID <input name="voice" defaultValue={state.settings.voice} maxLength={40} required/></label>
+            <label>Speech voice ID <input name="voice" defaultValue={state.settings.voice} maxLength={80} required/></label>
             <p>Hosted dialogue sends your inputs, recent conversation, and relevant reviewed memories to the selected provider. Windows voice takes precedence for playback and does not upload replies. OpenAI speech can synthesize replies when Windows voice is off, and handles microphone audio only after you record it. Keys are managed under Provider keys.</p>
             {profileConflict&&<p role="alert">{profileConflict} Copy any unsaved edits before reloading the settings.</p>}
             {profileConflict&&<button type="button" onClick={()=>{setProfileConflict("");manage({op:"load"});}}>Reload character settings</button>}
             <button disabled={pending||!!profileConflict}>Save character settings</button>
           </form>
         </details>
-        <ProviderKeys disabled={pending||recording} command={window.companionHost.credentials}/>
+        <ProviderKeys disabled={pending||recording} command={window.companionHost.credentials}
+          endpoints={Object.fromEntries(connections.map(c=>[c.slot,c.baseUrl]))}/>
         <details><summary>Reviewed memories</summary>
           <p>Private to this character. Only saved notes that match a new message are included as context.</p>
           <form onSubmit={e=>{e.preventDefault();manage({op:"memory.put",id:editMemory??crypto.randomUUID(),text:memory});setMemory("");setEditMemory(null);}}>

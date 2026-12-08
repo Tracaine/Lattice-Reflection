@@ -540,3 +540,95 @@ test("desktop avatar can move and reopen chat without restarting or replaying th
     await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
   }
 });
+
+test("new characters keep separate rigs, conversations and model assignments across restart",async()=>{
+  test.setTimeout(60000);
+  const {createServer}=await import("node:http");
+  const {writeFile}=await import("node:fs/promises");
+  const {standInVrm}=await import("../fixtures/avatar/stand-in");
+  const dir=await mkdtemp(join(tmpdir(),"reflection-characters-"));
+  const alphaPath=join(dir,"alpha.vrm"), betaPath=join(dir,"beta.vrm");
+  await writeFile(alphaPath,new Uint8Array(standInVrm("Alpha rig",{mouth:true})));
+  await writeFile(betaPath,new Uint8Array(standInVrm("Beta rig",{legacy:true,mouth:true})));
+  const requests:Array<{url:string|undefined;body:Record<string,unknown>}>=[];
+  const server=createServer(async(req,res)=>{
+    const parts:Buffer[]=[];
+    for await(const chunk of req)parts.push(Buffer.from(chunk));
+    requests.push({url:req.url,body:JSON.parse(Buffer.concat(parts).toString())});
+    res.writeHead(200,{"Content-Type":"text/event-stream"});
+    res.write('data: {"choices":[{"delta":{"content":"Configured "}}]}\n\n');
+    setTimeout(()=>res.end('data: {"choices":[{"delta":{"content":"stream worked."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'),600);
+  });
+  await new Promise<void>((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+  const endpoint=server.address();
+  if(!endpoint||typeof endpoint==="string")throw Error("Fixture did not bind.");
+  const launch=()=>electron.launch({
+    executablePath: process.env.REFLECTION_TEST_ELECTRON ?? requireDesktop("electron") as string,
+    args:args.filter(arg=>arg!=="--combined-preview"),timeout:10000,
+    env:{...Object.fromEntries(Object.entries(process.env).filter((e):e is [string,string]=>e[1]!==undefined)),OPEN_COMPANION_TEST_DATA:dir}
+  });
+  let app=await launch();
+  const chatWindow=async()=>{
+    const avatar=await app.firstWindow();
+    const opened=app.waitForEvent("window");
+    // Activate the same owner bridge as the native avatar menu, without driving a native menu click.
+    await avatar.evaluate(()=>window.companionHost.hostAction("chat"));
+    return {avatar,chat:await opened};
+  };
+  try{
+    let {avatar,chat}=await chatWindow();
+    await chat.getByRole("button",{name:"Settings",exact:true}).click();
+    await chat.getByText("Provider connections",{exact:true}).click();
+    await chat.getByLabel("Compatible API base").fill(`http://127.0.0.1:${endpoint.port}/fixture/api`);
+    await chat.getByRole("button",{name:"Save Compatible connection"}).click();
+    await chat.getByText("Characters",{exact:true}).click();
+    const picker=()=>chat.getByRole("combobox",{name:"Character",exact:true});
+    async function create(name:string,file:string,rig:string){
+      await chat.getByLabel("New character name").fill(name);
+      await chat.getByRole("button",{name:"Create character",exact:true}).click();
+      await expect(picker().locator("option:checked")).toHaveText(name);
+      await app.evaluate(({dialog},file)=>{
+        dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+      },file);
+      await chat.getByRole("button",{name:"Import VRM",exact:true}).click();
+      await expect(avatar.getByText(rig+" · Reflection fixtures · 1 mouth target",{exact:true})).toHaveCount(1);
+    }
+    await create("Alpha fixture",alphaPath,"Alpha rig");
+    await chat.getByRole("combobox",{name:"Dialogue provider"}).selectOption("compatible");
+    await chat.getByLabel("Exact model ID").fill("alpha-dialogue");
+    await chat.getByLabel("Max output tokens").fill("96");
+    await chat.getByLabel("Speech voice ID").fill("nova");
+    await chat.getByRole("button",{name:"Save character settings"}).click();
+    await expect(chat.getByText("compatible · alpha-dialogue",{exact:true})).toBeVisible();
+    await chat.getByRole("button",{name:"Close settings"}).click();
+    await chat.getByRole("textbox",{name:"Message",exact:true}).fill("Alpha history");
+    await chat.getByRole("button",{name:"Send",exact:true}).click();
+    await expect(chat.locator('[data-status="streaming"]').filter({hasText:"Configured"})).toBeVisible();
+    await expect(chat.getByText("Configured stream worked.",{exact:true})).toBeVisible();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({url:"/fixture/api/chat/completions",body:{model:"alpha-dialogue",stream:true,max_tokens:96}});
+    await chat.getByRole("button",{name:"Settings",exact:true}).click();
+    await create("Beta fixture",betaPath,"Beta rig");
+    await chat.getByLabel("Speech voice ID").fill("alloy");
+    await chat.getByRole("button",{name:"Save character settings"}).click();
+    await expect(chat.getByRole("option",{name:"Offline mock",exact:true})).toBeAttached();
+    await app.close();
+    app=await launch();
+    ({avatar,chat}=await chatWindow());
+    await expect(picker().locator("option:checked")).toHaveText("Beta fixture");
+    await expect(avatar.getByText("Beta rig · Reflection fixtures · 1 mouth target",{exact:true})).toHaveCount(1);
+    await expect(chat.getByText("Offline mock conversation",{exact:true})).toBeVisible();
+    await picker().selectOption({label:"Alpha fixture"});
+    await expect(chat.getByText("Alpha history",{exact:true})).toBeVisible();
+    await expect(chat.getByText("compatible · alpha-dialogue",{exact:true})).toBeVisible();
+    await expect(avatar.getByText("Alpha rig · Reflection fixtures · 1 mouth target",{exact:true})).toHaveCount(1);
+    await chat.getByRole("button",{name:"Settings",exact:true}).click();
+    await expect(chat.getByLabel("Speech voice ID")).toHaveValue("nova");
+    expect(requests).toHaveLength(1);
+  }finally{
+    await app.close().catch(()=>{});
+    server.closeAllConnections();
+    await new Promise<void>(resolve=>server.close(()=>resolve()));
+    await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  }
+});

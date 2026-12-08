@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { ProviderVault } from "./vault";
+import { compatibleBaseUrl } from "../../../packages/inference/adapters/compatible/url";
 import { isProviderSlot } from "../../../packages/contracts/credentials";
 import { previewLog } from "./main/preview-log";
 import { AvatarAssets, readCandidate } from "./main/assets/avatar-assets";
@@ -81,7 +82,11 @@ else void app.whenReady().then(() => {
   ipcMain.handle("companion:avatar",async (event, op:unknown, id:unknown, token:unknown) => {
     if (!fromAvatar(event)) return {error:"Request not authorized."};
     try {
-      if (typeof id !== "string" || !/^10000000-0000-4000-8000-[a-f0-9]{12}$/.test(id)) throw new Error("Invalid character.");
+      if (typeof id !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)) throw new Error("Invalid character.");
+      const profiles=new DatabaseSync(database,{readOnly:true});
+      try {
+        if(!profiles.prepare("SELECT 1 FROM characters WHERE id=? AND deletedAtMs IS NULL").get(id))throw new Error("Unknown character.");
+      }finally{profiles.close();}
       if (op === "load") return {bytes:avatars.load(id)};
       if (op === "clear") { avatars.clear(id); return {bytes:null}; }
       if ((op === "commit" || op === "discard") && typeof token === "string") {
@@ -118,7 +123,7 @@ else void app.whenReady().then(() => {
     seal: value => safeStorage.encryptStringAsync(value),
     open: async bytes => (await safeStorage.decryptStringAsync(bytes)).result,
   });
-  ipcMain.handle("companion:credentials", async (event, op:unknown, slot:unknown, value:unknown) => {
+  ipcMain.handle("companion:credentials", async (event, op:unknown, slot:unknown, value:unknown, scope:unknown) => {
     if(!owner(event))return {error:"Request not authorized."};
     try {
       if(op==="status")return {status:await vault.status()};
@@ -127,7 +132,10 @@ else void app.whenReady().then(() => {
         if(typeof value!=="string" || !/^[!-~]{1,4096}$/.test(value))
           return {error:"Enter a key without spaces."};
         if(!(await vault.status()).available)return {error:"OS-protected storage is unavailable. Use a launch environment variable instead."};
-        await vault.save(slot,value);
+        const address=(slot==="lmstudio"||slot==="compatible")&&typeof scope==="string" ?
+          compatibleBaseUrl(scope,slot==="lmstudio") : undefined;
+        if(slot==="compatible"&&!address)return {error:"Save the compatible endpoint under Provider connections first."};
+        await vault.save(slot,value,address);
         return {status:await vault.status(),message:"Provider key saved in Windows-protected storage."};
       }
       if(op==="remove") {
@@ -143,7 +151,7 @@ else void app.whenReady().then(() => {
     if(req.type!=="credentials.resolve"||!isProviderSlot(req.slot)||typeof req.id!=="string"||!(/^[a-f0-9-]{36}$/.test(req.id)))return;
     const {id,slot}=req;
     const deliver=(data:Record<string,unknown>)=>{ if (broker.pid!==undefined) broker.postMessage({type:"credentials.resolved",id,...data}); };
-    void vault.load(slot).then(value=>deliver({value}),()=>deliver({error:true})).catch(()=>{});
+    void vault.load(slot,typeof req.scope==="string"?req.scope:undefined).then(value=>deliver({value}),()=>deliver({error:true})).catch(()=>{});
   });
   ipcMain.handle("companion:data",async(event,op:unknown)=>{
     if(!owner(event))return {error:"Request not authorized."};
@@ -177,7 +185,7 @@ else void app.whenReady().then(() => {
             const integrity=check.prepare("PRAGMA quick_check(1)").get();
             const version=check.prepare("SELECT version FROM schema_migrations ORDER BY version").all();
             const tables=check.prepare("SELECT name FROM sqlite_master WHERE type='table'").all();
-            if(!integrity||Object.values(integrity)[0]!=="ok"||![1,2].includes(version.length)||version.some((row,i)=>row.version!==i+1)||
+            if(!integrity||Object.values(integrity)[0]!=="ok"||![1,2,3].includes(version.length)||version.some((row,i)=>row.version!==i+1)||
               !["characters","messages","turns","conversations"].every(name=>tables.some(t=>t.name===name))) throw new Error("This is not a compatible, intact Reflection backup.");
           }finally{check.close();}
           const yes=await dialog.showMessageBox(chat??window,{type:"warning",buttons:["Cancel","Restore on next launch"],defaultId:0,cancelId:0,

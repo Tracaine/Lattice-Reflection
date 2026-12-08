@@ -2,7 +2,7 @@ import { DatabaseSync, backup } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import type { JsonValue, MessageView } from "../contracts/common";
 import type { CharacterProfile } from "../contracts/management";
-import { initialMigration, conversationHistoryMigration } from "./migration";
+import { initialMigration, conversationHistoryMigration, providerConnectionsMigration } from "./migration";
 
 type FailurePoint = "migration" | "accept" | "checkpoint";
 type Options = { now?: () => number; beforeCommit?: (point: FailurePoint) => void };
@@ -49,6 +49,40 @@ export class CompanionStore {
       try { const result = run(); this.db.exec("COMMIT"); return result; }
       catch (error) { this.db.exec("ROLLBACK"); throw error; }
     };
+  }
+
+  listProfiles():CharacterProfile[]{
+    return this.db.prepare("SELECT profileJson FROM characters WHERE deletedAtMs IS NULL ORDER BY createdAtMs,id")
+      .all().map(row=>JSON.parse(String(row.profileJson)) as CharacterProfile);
+  }
+
+  createCharacter(name:string,channelId:string):{profile:CharacterProfile;conversationId:string}{
+    return this.transaction(()=>{
+      const profile:CharacterProfile={id:randomUUID(),revision:1,name,biography:"",instructions:"",
+        language:"en",avatarId:randomUUID(),voiceBindingId:null};
+      const now=this.now();
+      this.db.prepare("INSERT INTO characters VALUES (?,?,?,?,?,?,?,?,NULL)")
+        .run(profile.id,1,name,JSON.stringify(profile),profile.avatarId,null,now,now);
+      const conversationId=this.insertConversation(profile.id,channelId);
+      this.rememberConversation(profile.id,conversationId);
+      return {profile,conversationId};
+    })();
+  }
+
+  listConnections():Array<{slot:"lmstudio"|"compatible";revision:number;baseUrl:string;bearer:boolean}>{
+    return this.db.prepare("SELECT * FROM desktop_connections ORDER BY slot").all()
+      .map(row=>({slot:row.slot as "lmstudio"|"compatible",revision:Number(row.revision),
+        baseUrl:String(row.baseUrl),bearer:row.bearer===1}));
+  }
+
+  saveConnection(slot:"lmstudio"|"compatible",expectedRevision:number,baseUrl:string,bearer:boolean):void{
+    this.transaction(()=>{
+      const row=this.db.prepare("SELECT revision FROM desktop_connections WHERE slot=?").get(slot);
+      if((row?.revision??0)!==expectedRevision)throw new StorageConflict("Connection changed. Reopen settings.");
+      this.db.prepare(`INSERT INTO desktop_connections VALUES (?,?,?,?)
+        ON CONFLICT(slot) DO UPDATE SET revision=excluded.revision,baseUrl=excluded.baseUrl,bearer=excluded.bearer`)
+        .run(slot,expectedRevision+1,baseUrl,bearer?1:0);
+    })();
   }
 
   getProfile(id: string): CharacterProfile {
@@ -106,11 +140,15 @@ export class CompanionStore {
     this.transaction(() => {
       const first = {version:1,checksum:hash(initialMigration)};
       const second = {version:2,checksum:hash(conversationHistoryMigration)};
+      const third = {version:3,checksum:hash(providerConnectionsMigration)};
+      let version=0;
       const known = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='schema_migrations' AND type='table'").get();
       if (known) {
         const revisions = JSON.stringify(this.db.prepare("SELECT version,checksum FROM schema_migrations ORDER BY version").all());
-        if (revisions === JSON.stringify([first,second])) return;
-        if (revisions !== JSON.stringify([first])) throw new Error("Unsupported storage schema or migration checksum");
+        if (revisions === JSON.stringify([first,second,third])) return;
+        if (revisions === JSON.stringify([first,second]))version=2;
+        else if (revisions === JSON.stringify([first]))version=1;
+        else throw new Error("Unsupported storage schema or migration checksum");
       } else {
         if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get()) {
           throw new Error("Storage has no recognized schema");
@@ -118,8 +156,12 @@ export class CompanionStore {
         this.db.exec(initialMigration);
         this.db.prepare("INSERT INTO schema_migrations VALUES (1, ?)").run(first.checksum);
       }
-      this.db.exec(conversationHistoryMigration);
-      this.db.prepare("INSERT INTO schema_migrations VALUES (2, ?)").run(second.checksum);
+      if(version<2){
+        this.db.exec(conversationHistoryMigration);
+        this.db.prepare("INSERT INTO schema_migrations VALUES (2, ?)").run(second.checksum);
+      }
+      this.db.exec(providerConnectionsMigration);
+      this.db.prepare("INSERT INTO schema_migrations VALUES (3, ?)").run(third.checksum);
       this.options.beforeCommit?.("migration");
     })();
   }

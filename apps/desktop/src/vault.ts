@@ -19,11 +19,11 @@ export class ProviderVault {
     }));
     return { available:await this.sealer.available(), saved:entries.filter(e=>e!==null) };
   }
-  async save(slot:ProviderSlot, value:string) {
+  async save(slot:ProviderSlot, value:string, scope?:string) {
     const path=this.path(slot);
     if (!tokenPattern.test(value)) throw Error("Use a nonempty key without spaces.");
     if (!await this.sealer.available()) throw Error("OS-protected storage is unavailable.");
-    const enc=await this.sealer.seal(value);
+    const enc=await this.sealer.seal(scope?JSON.stringify({scope,value}):value);
     if (!enc.length || enc.length > 32768) throw Error("Invalid protected key.");
     await mkdir(this.dir,{recursive:true,mode:0o700});
     const tmp=path+"."+randomUUID()+".tmp";
@@ -32,7 +32,7 @@ export class ProviderVault {
       await rename(tmp,path);
     } finally { await rm(tmp,{force:true}); }
   }
-  async load(slot:ProviderSlot):Promise<string|undefined> {
+  async load(slot:ProviderSlot, scope?:string):Promise<string|undefined> {
     const path=this.path(slot);
     let bytes:Buffer;
     try {
@@ -41,7 +41,12 @@ export class ProviderVault {
       bytes=await readFile(path);
     } catch (error) { if (missing(error)) return; throw error; }
     if (!await this.sealer.available()) throw Error("OS-protected storage is unavailable.");
-    const value=await this.sealer.open(bytes);
+    let value=await this.sealer.open(bytes);
+    if(value.startsWith("{")){
+      const decoded=JSON.parse(value) as {scope?:string;value?:string};
+      if(!scope||decoded.scope!==scope)return;
+      value=decoded.value??"";
+    }else if(scope)return;
     if (!tokenPattern.test(value)) throw Error("Invalid protected key.");
     return value;
   }

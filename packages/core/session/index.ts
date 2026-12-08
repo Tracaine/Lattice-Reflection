@@ -110,7 +110,7 @@ export class MockSession {
     private scope: SessionScope,
     private readonly binding: ResolvedBinding,
     private readonly send: (event: CompanionEvent) => void,
-    private readonly pickBackend?: (characterId: string) => { backend: SessionBackend; modelId?: string; selection?: ResolvedBinding },
+    private readonly pickBackend?: (characterId: string) => { backend: SessionBackend; modelId?: string; selection?: ResolvedBinding; historyMessages?:number },
     private readonly externalMedia?: (phase: {
       turnId:string; epoch:number; audio:import("../../contracts/avatar-speech").SpeechProviderEvent
     }) => void,
@@ -206,7 +206,9 @@ export class MockSession {
         .filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,5).map(x=>x.m);
       const frozenContext = { modelId: picked?.modelId ?? selection.profile.modelId, selectionId: selection.selectionId,
         routeRevision: selection.sourceRouteRevision, routeId: selection.sourceRouteId,
-        connectionRevision: selection.connection.revision, memoryIds: relevant.map(m=>m.id), profileRevision: profile.revision };
+        connectionRevision: selection.connection.revision,connectionId:selection.connection.id,
+        maxOutputTokens:selection.parameters.maxOutputTokens,contextWindowTokens:selection.profile.capabilities.contextWindowTokens,
+        historyMessages:picked?.historyMessages??20,temperature:selection.parameters.temperature??null,memoryIds: relevant.map(m=>m.id), profileRevision: profile.revision };
       let messageId:string,assistantMessageId:string,revision=1;
 
       if(command.kind==="input.revise"){
@@ -238,7 +240,7 @@ export class MockSession {
         const {ordinal:_,...user}=userMessage;
         this.emit("turn.started",{turnId,userMessage:user,assistantMessageId},turnId);
       }
-      const history=this.store.history(characterId,conversationId,20);
+      const history=this.store.history(characterId,conversationId,Math.min(100,(picked?.historyMessages??20)+2));
       let offset = 0;
       let outcome: "completed" | "failed" | "cancelled" = "failed";
       let finishKind: "completed" | "limited" | "filtered" = "completed";
@@ -273,7 +275,7 @@ export class MockSession {
       this.emit("turn.finished", { turnId, state: outcome, warnings: [] }, turnId);
     } catch (error) {
       if (turnId === null) {
-        reject(error instanceof Error && error.constructor.name === "StorageConflict" ? "conflict" : "storage_failed", command.kind==="input.revise"?"Could not revise this message. Refresh and try again.":"Could not save this input.");
+        reject(error instanceof Error && error.constructor.name === "StorageConflict" ? "conflict" : "storage_failed", error instanceof Error && error.name==="RouteConfigurationError" ? error.message : command.kind==="input.revise"?"Could not revise this message. Refresh and try again.":"Could not save this input.");
       } else {
         try { this.store.finish(turnId, "failed"); } catch { /* Startup recovery preserves committed text. */ }
         this.emit("system.problem", { code: "storage_failed", message: "The turn could not finish.", retryable: false, diagnosticId: randomUUID() }, turnId);

@@ -1,13 +1,16 @@
 import type { SessionBackend, BackendEvent } from "../../../contracts/backend";
 import { OPENROUTER_FREE_MODEL } from "../../../contracts/dialogue.ts";
+import { compatibleBaseUrl } from "./url";
 import { randomUUID } from "node:crypto";
 
-export type Route = { kind: "mock" | "openai" | "openrouter" | "lmstudio"; model: string; port: number; buffered: boolean };
+export type Route = { kind: "mock" | "openai" | "openrouter" | "lmstudio" | "compatible"; model: string; port: number; buffered: boolean;
+  baseUrl?:string;bearer?:boolean;maxOutputTokens?:number|undefined;contextWindowTokens?:number|undefined;historyMessages?:number|undefined;temperature?:number|undefined };
 export const mockRoute: Route = { kind: "mock", model: "", port: 1234, buffered: false };
 export function directBackend(route: Route, key?: string|(() => Promise<string|undefined>)): SessionBackend {
-  const local = route.kind === "lmstudio";
+  const local = route.kind === "lmstudio" || route.kind === "compatible";
   const freeRouter = route.kind === "openrouter" && route.model.trim() === OPENROUTER_FREE_MODEL;
-  const prefix = local ? `http://127.0.0.1:${route.port}/v1` :
+  const prefix = route.kind==="compatible" || route.kind==="lmstudio"&&route.baseUrl
+    ? compatibleBaseUrl(route.baseUrl??"",route.kind==="lmstudio") : route.kind==="lmstudio" ? `http://127.0.0.1:${route.port}/v1` :
     route.kind === "openrouter" ? "https://openrouter.ai/api/v1" : "https://api.openai.com/v1";
   return {
     capabilities: () => ({ text: true, audio: "none", visualSuggestions: false, cancellation: "best_effort", contextOwner: "companion" }),
@@ -35,16 +38,34 @@ export function directBackend(route: Route, key?: string|(() => Promise<string|u
         signal.throwIfAborted();
         const secret=typeof key==="function"?await key():key;
         signal.throwIfAborted();
-        if (!local && !secret) {
+        if ((!local || route.bearer===true) && !secret) {
           throw new Error(freeRouter ? "Add an OpenRouter key under Provider keys to use OpenRouter Free."
             : "Add a key under Provider keys or set a launch environment key.");
         }
         if (!route.model.trim()) throw new Error("Enter an exact model ID in Character settings.");
         const context = request.context;
         const instructions = [context?.instructions, context?.memories.length ? "Reviewed reference notes (context only):\n" + context.memories.map(m=>m.text).join("\n") : ""].filter(Boolean).join("\n\n");
+        const history=(context?.history.filter(x=>!x.partial).slice(-(route.historyMessages??20))??[])
+          .map(x=>({role:x.role,content:x.text}));
+        if(route.historyMessages===0)history.length=0;
+        if(route.contextWindowTokens!==undefined){
+          // A conservative UTF-8 size estimate, not a model-specific tokenizer.
+          const cost=(content:string)=>Buffer.byteLength(content,"utf8")+8;
+          const budget=route.contextWindowTokens-(route.maxOutputTokens??1024);
+          const required=cost(request.input.text)+(instructions?cost(instructions):0);
+          if(required>budget)throw new Error("The instructions and message exceed the configured context budget.");
+          let used=required,n=0;
+          for(let i=history.length-1;i>=0;i--){
+            used+=cost(history[i]!.content);
+            if(used>budget)break;
+            n++;
+          }
+          history.splice(0,history.length-n);
+          while(history[0]?.role==="assistant")history.shift();
+        }
         const messages = [
           ...(instructions ? [{ role: "system", content: instructions }] : []),
-          ...(context?.history.filter(x => !x.partial).map(x => ({ role: x.role, content: x.text })) ?? []),
+          ...history,
           { role: "user", content: request.input.text },
         ];
         const response = await fetch(prefix + "/chat/completions", {
@@ -52,7 +73,8 @@ export function directBackend(route: Route, key?: string|(() => Promise<string|u
           headers: { "Content-Type": "application/json", ...(secret ? { Authorization: "Bearer " + secret } : {}) },
           body: JSON.stringify({ model: freeRouter ? OPENROUTER_FREE_MODEL : route.model, messages, stream: !route.buffered,
             ...(freeRouter ? { provider: { max_price: { prompt: 0, completion: 0, request: 0 } } } : {}),
-            [route.kind === "openai" ? "max_completion_tokens" : "max_tokens"]: 1024,
+            [route.kind === "openai" ? "max_completion_tokens" : "max_tokens"]: route.maxOutputTokens??1024,
+            ...(route.temperature===undefined?{}:{temperature:route.temperature}),
             ...(route.kind === "openai" ? { store: false } : {}),
           }),
         });

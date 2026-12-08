@@ -13,7 +13,7 @@ await Promise.all([
     target: "node24", external: ["electron"],
   }),
   build({
-    absWorkingDir: workingDir, entryPoints: ["src/renderer.tsx"], outfile: "dist/renderer.js",
+    absWorkingDir: workingDir, entryPoints: {renderer:"src/renderer.tsx",avatar:"src/avatar.tsx",chat:"src/chat.tsx"}, outdir: "dist",
     bundle: true, platform: "browser", jsx: "automatic",
     define: { "process.env.NODE_ENV": '"production"' },
   }),
@@ -22,5 +22,5 @@ await Promise.all([
     outfile: "dist/playback-worklet.js", bundle: true, platform: "browser", format: "esm",
   }),
   copyFile(new URL("../../packages/audio/assets/mock.pcm",import.meta.url),new URL("mock.pcm",dist)),
-  ...["index.html", "style.css"].map(name => copyFile(new URL("src/" + name, import.meta.url), new URL(name, dist))),
+  ...["index.html", "avatar.html", "chat.html", "style.css"].map(name => copyFile(new URL("src/" + name, import.meta.url), new URL(name, dist))),
 ]);

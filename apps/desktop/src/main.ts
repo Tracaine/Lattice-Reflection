@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, MessageChannelMain, net, protocol, safeStorage, session, utilityProcess } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, Menu, MessageChannelMain, net, protocol, safeStorage, screen, session, utilityProcess } from "electron";
 import { copyFileSync, appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, renameSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 
 import { ProviderVault } from "./vault";
 import { isProviderSlot } from "../../../packages/contracts/credentials";
+import { previewLog } from "./main/preview-log";
 import { AvatarAssets, readCandidate } from "./main/assets/avatar-assets";
 
 const origin = "companion://app";
@@ -25,7 +26,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else void app.whenReady().then(() => {
   protocol.handle("companion", request => {
     const path = new URL(request.url).pathname;
-    if (!["/index.html", "/renderer.js", "/style.css", "/playback-worklet.js", "/mock.pcm"].includes(path)) return new Response(null, { status: 404 });
+    if (!["/index.html", "/renderer.js", "/avatar.html", "/avatar.js", "/chat.html", "/chat.js", "/style.css", "/playback-worklet.js", "/mock.pcm"].includes(path)) return new Response(null, { status: 404 });
     return net.fetch(pathToFileURL(join(__dirname, path.slice(1))).href);
   });
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
@@ -35,16 +36,50 @@ else void app.whenReady().then(() => {
     callback({ cancel: true });
   });
   if (auditPath) appendFileSync(auditPath, "");
-  const window = new BrowserWindow({
-    width: 1150, height: 780, minWidth: 520, minHeight: 560,
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, preload: join(__dirname, "preload.cjs") },
+  const combined = app.commandLine.hasSwitch("combined-preview");
+  const avatarPage = combined ? "/index.html" : "/avatar.html";
+  const positionPath = join(app.getPath("userData"), "avatar-position.json");
+  const logPath = join(app.getPath("userData"), "preview-diagnostics.jsonl");
+  const webPreferences = { sandbox: true, contextIsolation: true, nodeIntegration: false,
+    preload: join(__dirname, "preload.cjs") };
+  const window = new BrowserWindow(combined ? {
+    width:1150,height:780,minWidth:520,minHeight:560,webPreferences,
+  } : {
+    width:340,height:520,transparent:true,frame:false,hasShadow:false,resizable:false,
+    backgroundColor:"#00000000",alwaysOnTop:true,skipTaskbar:true,show:false,webPreferences:{...webPreferences,autoplayPolicy:"no-user-gesture-required"},
   });
-  const owner = (event: {sender:typeof window.webContents;senderFrame:{url:string}|null}) =>
-    event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame &&
-    event.senderFrame?.url === origin + "/index.html";
+  let chat:BrowserWindow|null=null;
+  const protect = (view:BrowserWindow) => {
+    view.webContents.on("will-navigate", event => event.preventDefault());
+    view.webContents.setWindowOpenHandler(() => ({ action:"deny" }));
+  };
+  protect(window);
+  type Sender = {sender:typeof window.webContents;senderFrame:{url:string}|null};
+  const from = (event:Sender, view:BrowserWindow|null, path:string) =>
+    !!view && !view.isDestroyed() && event.sender === view.webContents &&
+    event.senderFrame === view.webContents.mainFrame && (event.senderFrame?.url === origin+path || path === "/chat.html" && event.senderFrame?.url === origin+path+"?settings=1");
+  const fromAvatar = (event:Sender) => from(event,window,avatarPage);
+  const fromChat = (event:Sender) => from(event,chat,"/chat.html");
+  const owner = (event:Sender) => fromAvatar(event)||fromChat(event);
+  const showChat = (settings=false) => {
+    if (combined) { window.show(); return; }
+    if (chat && !chat.isDestroyed()) {
+      chat.show(); chat.focus();
+      if (settings) chat.webContents.send("companion:host-action","settings");
+      return;
+    }
+    const panel = new BrowserWindow({width:750,height:820,minWidth:430,minHeight:460,show:false,webPreferences});
+    chat=panel;
+    protect(panel);
+    panel.setMenuBarVisibility(false);
+    panel.once("ready-to-show",()=>{if (!panel.isDestroyed()) panel.show();});
+    panel.on("closed",()=>{if(chat===panel)chat=null;previewLog(logPath,"host.chat_closed");});
+    void panel.loadURL(origin+"/chat.html"+(settings?"?settings=1":""));
+    previewLog(logPath,"host.chat_opened");
+  };
   const avatars = new AvatarAssets(join(app.getPath("userData"), "avatars"));
   ipcMain.handle("companion:avatar",async (event, op:unknown, id:unknown, token:unknown) => {
-    if (!owner(event)) return {error:"Request not authorized."};
+    if (!fromAvatar(event)) return {error:"Request not authorized."};
     try {
       if (typeof id !== "string" || !/^10000000-0000-4000-8000-[a-f0-9]{12}$/.test(id)) throw new Error("Invalid character.");
       if (op === "load") return {bytes:avatars.load(id)};
@@ -64,9 +99,10 @@ else void app.whenReady().then(() => {
     } catch(error) { return {error:error instanceof Error?error.message:"Could not load avatar."}; }
   });
   session.defaultSession.setPermissionCheckHandler((contents,permission,requestingOrigin,details) =>
-    contents===window.webContents && requestingOrigin===origin && permission==="media" && details.mediaType==="audio");
+    (contents===chat?.webContents || combined&&contents===window.webContents) && requestingOrigin===origin && permission==="media" && details.mediaType==="audio");
   session.defaultSession.setPermissionRequestHandler((contents, permission, respond, details) =>
-    respond(contents===window.webContents && details.requestingUrl===origin+"/index.html" &&
+    respond((combined&&contents===window.webContents&&details.requestingUrl===origin+"/index.html" ||
+      contents===chat?.webContents&&(details.requestingUrl===origin+"/chat.html"||details.requestingUrl===origin+"/chat.html?settings=1")) &&
       permission==="media" && "mediaTypes" in details && details.mediaTypes.length===1 && details.mediaTypes[0]==="audio"));
   const database = join(app.getPath("userData"),"companion.sqlite");
   const pending = database+".restore-pending";
@@ -113,7 +149,7 @@ else void app.whenReady().then(() => {
     if(!owner(event))return {error:"Request not authorized."};
     try{
       if(op==="backup"){
-        const pick=await dialog.showSaveDialog(window,{title:"Save a conversation database backup",defaultPath:"Reflection-backup.sqlite",
+        const pick=await dialog.showSaveDialog(chat??window,{title:"Save a conversation database backup",defaultPath:"Reflection-backup.sqlite",
           filters:[{name:"SQLite backup",extensions:["sqlite"]}]});
         if(pick.canceled||!pick.filePath)return {};
         if(resolve(pick.filePath).toLowerCase()===resolve(database).toLowerCase())throw new Error("Choose a separate backup location.");
@@ -128,7 +164,7 @@ else void app.whenReady().then(() => {
         renameSync(temp,pick.filePath);return {message:"Database backup saved."};
       }
       if(op==="restore"){
-        const pick=await dialog.showOpenDialog(window,{title:"Select a Reflection database backup",properties:["openFile"],filters:[{name:"SQLite backup",extensions:["sqlite"]}]});
+        const pick=await dialog.showOpenDialog(chat??window,{title:"Select a Reflection database backup",properties:["openFile"],filters:[{name:"SQLite backup",extensions:["sqlite"]}]});
         if(pick.canceled||!pick.filePaths[0])return {};
         const source=pick.filePaths[0];
         if(resolve(source).toLowerCase()===resolve(database).toLowerCase())throw new Error("Choose the separate backup file.");
@@ -144,7 +180,7 @@ else void app.whenReady().then(() => {
             if(!integrity||Object.values(integrity)[0]!=="ok"||version.length!==1||version[0]?.version!==1||
               !["characters","messages","turns","conversations"].every(name=>tables.some(t=>t.name===name))) throw new Error("This is not a compatible, intact Reflection backup.");
           }finally{check.close();}
-          const yes=await dialog.showMessageBox(window,{type:"warning",buttons:["Cancel","Restore on next launch"],defaultId:0,cancelId:0,
+          const yes=await dialog.showMessageBox(chat??window,{type:"warning",buttons:["Cancel","Restore on next launch"],defaultId:0,cancelId:0,
             message:"Replace the current Reflection database on the next launch?",detail:"The current database will be copied first. Avatar files are not changed."});
           if(yes.response!==1)return {};
           renameSync(checking,pending);
@@ -154,19 +190,80 @@ else void app.whenReady().then(() => {
       return {error:"Unknown data action."};
     }catch(e){return {error:e instanceof Error?e.message:"Data operation failed."};}
   });
-  window.webContents.on("will-navigate", event => event.preventDefault());
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  let connected = false;
+  const connected = new Set<number>();
   ipcMain.on("companion:connect", event => {
-    if (connected || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame ||
-      event.senderFrame?.url !== origin + "/index.html") return;
-    connected = true;
+    if (!owner(event) || connected.has(event.sender.id)) return;
+    const id=event.sender.id;
+    connected.add(id);
+    event.sender.once("destroyed",()=>connected.delete(id));
     const { port1, port2 } = new MessageChannelMain();
-    broker.postMessage("connect", [port1]);
-    window.webContents.postMessage("companion:port", null, [port2]);
+    const surface=fromChat(event)?"chat":combined?"combined":"avatar";
+    broker.postMessage({type:"connect",surface}, [port1]);
+    event.sender.postMessage("companion:port", null, [port2]);
   });
-  broker.on("exit", () => { if (!window.isDestroyed()) window.webContents.send("companion:lost"); });
-  window.on("closed", () => { broker.kill(); });
-  void window.loadURL(origin + "/index.html");
+  broker.on("exit", () => {
+    for(const view of [window,chat]) if (view&&!view.isDestroyed()) view.webContents.send("companion:lost");
+  });
+  let saveTimer:ReturnType<typeof setTimeout>|undefined;
+  const savePosition = () => {
+    if(combined||window.isDestroyed()) return;
+    const [x,y]=window.getPosition();
+    try {writeFileSync(positionPath+".tmp",JSON.stringify({x,y}));renameSync(positionPath+".tmp",positionPath);}
+    catch {previewLog(logPath,"host.position_failed");}
+  };
+  if(!combined) {
+    const constrain = (x:number,y:number) => {
+      const area=screen.getDisplayNearestPoint({x:x+170,y:y+130}).workArea;
+      const {width:w,height:h}=window.getBounds();
+      return [Math.max(area.x-w+48,Math.min(x,area.x+area.width-48)),
+        Math.max(area.y,Math.min(y,area.y+area.height-Math.min(h,64)))] as const;
+    };
+    const work=screen.getPrimaryDisplay().workArea;
+    let x=work.x+work.width-365,y=work.y+work.height-555;
+    try {
+      const saved=JSON.parse(readFileSync(positionPath,"utf8"));
+      if(Number.isSafeInteger(saved.x)&&Number.isSafeInteger(saved.y)){x=saved.x;y=saved.y;}
+    } catch { /* First launch. */ }
+    window.setPosition(...constrain(x,y));
+    window.on("move",()=>{clearTimeout(saveTimer);saveTimer=setTimeout(savePosition,180);});
+    window.on("close",()=>{clearTimeout(saveTimer);savePosition();});
+    window.once("ready-to-show",()=>window.showInactive());
+    let voiceEnabled=false;
+    const sendAvatar = (action:string) => {if(!window.isDestroyed())window.webContents.send("companion:host-action",action);};
+    ipcMain.on("companion:voice-state",(event,enabled:unknown)=>{
+      if(fromAvatar(event)&&typeof enabled==="boolean"){
+        voiceEnabled=enabled;
+        if(chat&&!chat.isDestroyed())chat.webContents.send("companion:voice-state",voiceEnabled);
+      }
+    });
+    ipcMain.handle("companion:voice-state",event=>owner(event)&&voiceEnabled);
+    ipcMain.on("companion:host-action",(event,action:unknown)=>{
+      if(fromAvatar(event)&&action==="chat"){showChat();return;}
+      if(fromChat(event)&&["voice.toggle","avatar.choose","avatar.clear"].includes(String(action)))sendAvatar(String(action));
+    });
+    let drag:{px:number;py:number;x:number;y:number}|null=null;
+    ipcMain.on("companion:drag",(event,phase:unknown,px:unknown,py:unknown)=>{
+      if(!fromAvatar(event))return;
+      if(phase==="end"){drag=null;return;}
+      if(typeof px!=="number"||typeof py!=="number"||!Number.isFinite(px)||!Number.isFinite(py)||Math.abs(px)>100000||Math.abs(py)>100000)return;
+      if(phase==="start"){const {x,y}=window.getBounds();drag={x,y,px,py};}
+      if(phase==="move"&&drag)window.setPosition(...constrain(Math.round(drag.x+px-drag.px),Math.round(drag.y+py-drag.py)));
+    });
+    const popup=()=>Menu.buildFromTemplate([
+      {label:"Open Chat",click:()=>showChat()},
+      {label:"Settings",click:()=>showChat(true)},
+      {type:"separator"},
+      {label:voiceEnabled?"Mute":"Unmute",click:()=>sendAvatar("voice.toggle")},
+      {label:"Stop",click:()=>sendAvatar("stop")},
+      {type:"separator"},
+      {label:"Quit",click:()=>app.quit()},
+    ]).popup({window});
+    ipcMain.on("companion:menu",event=>{if(fromAvatar(event))popup();});
+    app.on("second-instance",()=>showChat());
+    previewLog(logPath,"host.avatar_started");
+  }
+  app.once("before-quit",()=>broker.kill());
+  window.on("closed",()=>app.quit());
+  void window.loadURL(origin+avatarPage);
 });
 app.on("window-all-closed", () => app.quit());

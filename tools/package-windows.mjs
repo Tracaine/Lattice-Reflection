@@ -20,7 +20,7 @@ const exe = (await readFile(runtimeExe)).subarray(0, 4096);
 const pe = exe.readUInt32LE(0x3c);
 if (exe.readUInt16LE(0) !== 0x5a4d || pe > exe.length - 6 || exe.readUInt32LE(pe) !== 0x4550 ||
     exe.readUInt16LE(pe + 4) !== 0x8664) throw new Error("The Electron runtime is not a Windows x64 executable.");
-const built = ["main.cjs", "broker.cjs", "preload.cjs", "renderer.js", "style.css", "index.html", "mock.pcm", "playback-worklet.js"];
+const built = ["main.cjs", "broker.cjs", "preload.cjs", "renderer.js", "avatar.js", "chat.js", "style.css", "index.html", "avatar.html", "chat.html", "mock.pcm", "playback-worklet.js"];
 for (const file of built) if (!(await stat(join(desktop, "dist", file))).isFile()) throw new Error("Build the desktop app first.");
 
 await rm(staging, { recursive: true, force: true });

@@ -18,7 +18,7 @@ export interface PublicError {
 }
 export type SavedEpisode = {
   id:Id; text:string; conversationId:Id; messageId:Id; revision:number;
-  createdAtMs:number; sourceCurrent:boolean;
+  createdAtMs:number; sourceCurrent:boolean; automatic?:true;
 };
 export type TextAttachment = {name:string;content:string};
 export interface MessageView {

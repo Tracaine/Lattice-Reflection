@@ -831,7 +831,7 @@ test("Sanctuary SSE uses edited broker history and stops one speech stream",asyn
   }
 });
 
-test("standalone chat recalls a reviewed episode and keeps a text attachment through regeneration",async()=>{
+test("standalone chat recalls an automatic episode and keeps a text attachment through regeneration",async()=>{
   test.setTimeout(60000);
   const {createServer}=await import("node:http");
   const sent:Array<{role:string;content:string}[]>=[];
@@ -882,17 +882,16 @@ test("standalone chat recalls a reviewed episode and keeps a text attachment thr
     const answer=(text:string)=>chat.locator('[data-role="assistant"][data-status="complete"]').filter({hasText:text});
     await submit("On Monday I left the telescope in the blue shed.");
     await expect(answer("Noted.")).toBeVisible();
-    await chat.getByRole("button",{name:"Remember",exact:true}).click();
-    await chat.getByLabel("Concrete episode").fill("On Monday, I left the telescope in the blue shed.");
-    await chat.getByRole("button",{name:"Save episode",exact:true}).click();
-    await expect(chat.getByLabel("Concrete episode")).toHaveCount(0);
+    await chat.getByRole("button",{name:"Settings",exact:true}).click();
+    await chat.getByText("Saved episodes",{exact:true}).click();
+    await expect(chat.getByText(/Auto-saved/)).toBeVisible();
     await chat.getByRole("button",{name:"Close settings"}).click();
     await chat.getByRole("button",{name:"New Conversation",exact:true}).click();
     await expect(answer("Noted.")).toHaveCount(0);
-    await submit("Where is the telescope?");
+    await submit("I am getting ready for stargazing.");
     await expect(answer("The telescope is in the blue shed.")).toBeVisible();
     await expect(chat.getByText("Episode context sent with the latest reply",{exact:true})).toBeVisible();
-    expect(sent[1]?.filter(m=>m.role==="user").map(m=>m.content)).toEqual(["Where is the telescope?"]);
+    expect(sent[1]?.filter(m=>m.role==="user").map(m=>m.content)).toEqual(["I am getting ready for stargazing."]);
     await chat.getByLabel("Attach text or Markdown").setInputFiles({
       name:"invoice.txt",mimeType:"text/plain",buffer:Buffer.from("Invoice total: 42"),
     });

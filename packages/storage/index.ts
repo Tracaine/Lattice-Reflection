@@ -8,7 +8,7 @@ type FailurePoint = "migration" | "accept" | "checkpoint";
 type Options = { now?: () => number; beforeCommit?: (point: FailurePoint) => void };
 type Submission = {
   characterId: string; conversationId: string; commandId: string; clientInputId: string;
-  source: "desktop_text" | "transcribed_voice"; text: string; frozenContext: JsonValue; attachment?:TextAttachment|undefined;
+  source: "desktop_text" | "transcribed_voice"; text: string; frozenContext: JsonValue; attachment?:TextAttachment|undefined; episodeText?:string|undefined;
 };
 type HistoryRow = MessageView & { ordinal:number };
 export type SanctuaryConnection = {characterId:string;userId:string;baseUrl:string;bearer:boolean;revision:number};
@@ -45,6 +45,13 @@ export class CompanionStore {
           conversationId TEXT NOT NULL, messageId TEXT NOT NULL, revision INTEGER NOT NULL,
           text TEXT NOT NULL, createdAtMs INTEGER NOT NULL, UNIQUE(characterId,messageId));
         CREATE INDEX IF NOT EXISTS desktop_episodes_character ON desktop_episodes(characterId,createdAtMs DESC);
+        CREATE TABLE IF NOT EXISTS desktop_auto_episode (
+          id TEXT PRIMARY KEY REFERENCES desktop_episodes(id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS desktop_forgotten_episode (
+          characterId TEXT NOT NULL REFERENCES characters(id), messageId TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+          PRIMARY KEY(characterId,messageId));
+        CREATE TABLE IF NOT EXISTS desktop_episode_pause (
+          conversationId TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS desktop_memories (id TEXT PRIMARY KEY, characterId TEXT NOT NULL REFERENCES characters(id),
           text TEXT NOT NULL, updatedAtMs INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS desktop_memories_character ON desktop_memories(characterId,updatedAtMs DESC);`);
@@ -144,15 +151,18 @@ export class CompanionStore {
     this.db.prepare("INSERT INTO desktop_routes VALUES (?,?) ON CONFLICT(characterId) DO UPDATE SET settings=excluded.settings").run(id, settings);
   }
 
-  episodes(characterId:string):SavedEpisode[] {
-    const rows=this.db.prepare(`SELECT e.id,e.text,e.conversationId,e.messageId,e.revision,e.createdAtMs,
+  episodes(characterId:string,forRecall=false):SavedEpisode[] {
+    const rows=this.db.prepare(`SELECT e.id,e.text,e.conversationId,e.messageId,e.revision,e.createdAtMs,a.id AS autoId,
       EXISTS(SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversationId
         WHERE m.id=e.messageId AND m.conversationId=e.conversationId AND m.revision=e.revision
         AND c.characterId=e.characterId
         AND NOT EXISTS(SELECT 1 FROM desktop_hidden_message h WHERE h.id=m.id)) AS sourceCurrent
-      FROM desktop_episodes e WHERE e.characterId=? ORDER BY e.createdAtMs DESC,e.id`).all(characterId);
+      FROM desktop_episodes e LEFT JOIN desktop_auto_episode a ON a.id=e.id
+      WHERE e.characterId=? AND (?=0 OR a.id IS NULL OR
+        NOT EXISTS(SELECT 1 FROM desktop_episode_pause p WHERE p.conversationId=e.conversationId))
+      ORDER BY e.createdAtMs DESC,e.id`).all(characterId,forRecall?1:0);
     return rows.map(r=>({id:String(r.id),text:String(r.text),conversationId:String(r.conversationId),
-      messageId:String(r.messageId),revision:Number(r.revision),createdAtMs:Number(r.createdAtMs),sourceCurrent:r.sourceCurrent===1}));
+      messageId:String(r.messageId),revision:Number(r.revision),createdAtMs:Number(r.createdAtMs),sourceCurrent:r.sourceCurrent===1,...(r.autoId?{automatic:true as const}:{})}));
   }
 
   saveEpisode(characterId:string,conversationId:string,messageId:string,revision:number,text:string):SavedEpisode {
@@ -161,19 +171,55 @@ export class CompanionStore {
       if(source.role!=="user")throw new StorageConflict("Only your own messages can be saved as episodes.");
       const reviewed=text.trim();
       if(!reviewed||reviewed.length>1000||!reviewed.isWellFormed())throw new StorageConflict("Enter a concrete episode, up to 1,000 characters.");
-      const count=this.db.prepare("SELECT count(*) AS n FROM desktop_episodes WHERE characterId=?").get(characterId);
-      if(Number(count?.n)>=100&&!this.db.prepare("SELECT id FROM desktop_episodes WHERE characterId=? AND messageId=?").get(characterId,messageId))
-        throw new StorageConflict("This character has 100 saved episodes. Remove one before saving another.");
-      const id=randomUUID(),createdAtMs=this.now();
+      const existing=this.db.prepare("SELECT id FROM desktop_episodes WHERE characterId=? AND messageId=?").get(characterId,messageId);
+      const count=this.db.prepare(`SELECT count(*) AS n FROM desktop_episodes e
+        WHERE characterId=? AND NOT EXISTS (SELECT 1 FROM desktop_auto_episode a WHERE a.id=e.id)`).get(characterId);
+      if(Number(count?.n)>=100&&(!existing||this.db.prepare("SELECT 1 FROM desktop_auto_episode WHERE id=?").get(String(existing.id))))
+        throw new StorageConflict("This character has 100 manually saved episodes. Remove one before saving another.");
+      const id=existing?String(existing.id):randomUUID(),createdAtMs=this.now();
       this.db.prepare(`INSERT INTO desktop_episodes VALUES(?,?,?,?,?,?,?)
-        ON CONFLICT(characterId,messageId) DO UPDATE SET id=excluded.id,revision=excluded.revision,
+        ON CONFLICT(characterId,messageId) DO UPDATE SET revision=excluded.revision,
           text=excluded.text,createdAtMs=excluded.createdAtMs`).run(id,characterId,conversationId,messageId,revision,reviewed,createdAtMs);
+      this.db.prepare("DELETE FROM desktop_auto_episode WHERE id=?").run(id);
       return {id,text:reviewed,conversationId,messageId,revision,createdAtMs,sourceCurrent:true};
     })();
   }
 
+  automaticEpisodesEnabled(characterId:string,conversationId:string):boolean {
+    this.assertScope(characterId,conversationId);
+    return !this.db.prepare("SELECT 1 FROM desktop_episode_pause WHERE conversationId=?").get(conversationId);
+  }
+
+  setAutomaticEpisodes(characterId:string,conversationId:string,enabled:boolean):void {
+    this.assertScope(characterId,conversationId);
+    if(enabled)this.db.prepare("DELETE FROM desktop_episode_pause WHERE conversationId=?").run(conversationId);
+    else this.db.prepare("INSERT OR IGNORE INTO desktop_episode_pause VALUES (?)").run(conversationId);
+  }
+
+  // Called only from the transaction that commits the user message or its edit.
+  private captureEpisode(characterId:string,conversationId:string,messageId:string,revision:number,text:string|undefined):void {
+    if(!text||text.length>280||!text.isWellFormed()||!this.automaticEpisodesEnabled(characterId,conversationId))return;
+    if(this.db.prepare("SELECT 1 FROM desktop_forgotten_episode WHERE characterId=? AND messageId=?").get(characterId,messageId))return;
+    const existing=this.db.prepare(`SELECT e.id,e.revision,a.id AS autoId FROM desktop_episodes e
+      LEFT JOIN desktop_auto_episode a ON a.id=e.id WHERE e.characterId=? AND e.messageId=?`).get(characterId,messageId);
+    if(existing&&(!existing.autoId||existing.revision===revision))return;
+    const id=existing?String(existing.id):randomUUID();
+    this.db.prepare(`INSERT INTO desktop_episodes VALUES(?,?,?,?,?,?,?)
+      ON CONFLICT(characterId,messageId) DO UPDATE SET revision=excluded.revision,
+        text=excluded.text,createdAtMs=excluded.createdAtMs`).run(id,characterId,conversationId,messageId,revision,text,this.now());
+    this.db.prepare("INSERT OR IGNORE INTO desktop_auto_episode VALUES (?)").run(id);
+    this.db.prepare(`DELETE FROM desktop_episodes WHERE id IN (
+      SELECT e.id FROM desktop_episodes e JOIN desktop_auto_episode a ON a.id=e.id
+      WHERE e.characterId=? ORDER BY e.createdAtMs DESC,e.rowid DESC LIMIT -1 OFFSET 100)`).run(characterId);
+  }
+
   deleteEpisode(characterId:string,id:string):void {
-    this.db.prepare("DELETE FROM desktop_episodes WHERE id=? AND characterId=?").run(id,characterId);
+    this.transaction(()=>{
+      this.db.prepare(`INSERT OR IGNORE INTO desktop_forgotten_episode
+        SELECT e.characterId,e.messageId FROM desktop_episodes e JOIN messages m ON m.id=e.messageId
+        WHERE e.id=? AND e.characterId=?`).run(id,characterId);
+      this.db.prepare("DELETE FROM desktop_episodes WHERE id=? AND characterId=?").run(id,characterId);
+    })();
   }
   memories(id: string): Array<{id:string;text:string}> {
     return this.db.prepare("SELECT id,text FROM desktop_memories WHERE characterId=? ORDER BY updatedAtMs DESC,id LIMIT 100")
@@ -282,6 +328,8 @@ export class CompanionStore {
     return this.transaction(()=>{
       this.assertScope(characterId,conversationId);
       const row=this.db.prepare("SELECT channelId FROM conversations WHERE id=?").get(conversationId)!;
+      this.db.prepare("DELETE FROM desktop_episodes WHERE characterId=? AND conversationId=? AND id IN (SELECT id FROM desktop_auto_episode)")
+        .run(characterId,conversationId);
       this.db.prepare("DELETE FROM conversations WHERE id=?").run(conversationId);
       const next=this.lastConversation(characterId)??this.insertConversation(characterId,String(row.channelId));
       this.rememberConversation(characterId,next);
@@ -305,7 +353,7 @@ export class CompanionStore {
   }
 
   revise(input:{characterId:string;conversationId:string;messageId:string;expectedRevision:number;
-    text:string|null;editId:string;frozenContext:JsonValue}):{turnId:string;user:HistoryRow;assistant:HistoryRow;generate:boolean} {
+    text:string|null;editId:string;frozenContext:JsonValue;episodeText?:string|undefined}):{turnId:string;user:HistoryRow;assistant:HistoryRow;generate:boolean} {
     return this.transaction(()=>{
       const selected=this.messageForRevision(input.characterId,input.conversationId,input.messageId,input.expectedRevision);
       if(input.text!==null&&(!input.text.isWellFormed()||!input.text.trim()||input.text.length>16000)) throw new StorageConflict("Enter editable text.");
@@ -323,6 +371,8 @@ export class CompanionStore {
         SELECT id FROM messages WHERE conversationId=? AND ordinal>?`).run(input.conversationId,user.ordinal+1);
       if(input.text!==null)this.db.prepare("UPDATE messages SET text=?,revision=revision+1,status='complete' WHERE id=?")
         .run(input.text,selected.id);
+      if(selected.role==="user"&&input.text!==null)
+        this.captureEpisode(input.characterId,input.conversationId,user.id,user.revision+1,input.episodeText);
       if(generate){
         this.db.prepare("UPDATE turns SET state='accepted',routeSnapshotJson=?,reason=NULL,finishedAtMs=NULL WHERE id=?")
           .run(JSON.stringify(input.frozenContext),selected.turnId);
@@ -386,6 +436,7 @@ export class CompanionStore {
       const insert = this.db.prepare("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)");
       insert.run(result.messageId, input.conversationId, result.turnId, ordinal + 1, "user", input.text, "complete", now);
       insert.run(result.assistantMessageId, input.conversationId, result.turnId, ordinal + 2, "assistant", "", "streaming", now);
+      this.captureEpisode(input.characterId,input.conversationId,result.messageId,1,input.episodeText);
       if(input.attachment)this.db.prepare("INSERT INTO desktop_text_attachments VALUES (?,?,?)")
         .run(result.messageId,input.attachment.name,input.attachment.content);
       this.db.prepare("INSERT INTO command_receipts VALUES (?, ?, ?)").run(input.commandId, digest, JSON.stringify(result));

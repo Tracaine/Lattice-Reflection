@@ -70,6 +70,7 @@ const op = z.discriminatedUnion("op", [
   z.strictObject({op:z.literal("conversation.versions"), conversationId:id, before:z.number().int().positive()}),
   z.strictObject({op:z.literal("profile"), characterId:id, expectedRevision:z.number().int().positive(), name:z.string().trim().min(1).max(80), biography:z.string().max(6000), instructions:z.string().max(12000), settings:routeSchema}),
   z.strictObject({op:z.literal("episode.put"),characterId:id,conversationId:id,messageId:id,revision:z.number().int().positive(),text:z.string().trim().min(1).max(1000)}),
+  z.strictObject({op:z.literal("episodes.automatic"),characterId:id,conversationId:id,enabled:z.boolean()}),
   z.strictObject({op:z.literal("episode.source"),characterId:id,id:id}),
   z.strictObject({op:z.literal("episode.delete"),characterId:id,id:id}),
   z.strictObject({op:z.literal("memory.put"), id:id, text:z.string().trim().min(1).max(2000)}),
@@ -164,7 +165,7 @@ const management = () => {
   const selected = session.selected;
   broadcast({ type:"desktop.state", profiles: store.listProfiles(),connections:store.listConnections(),sanctuary:store.sanctuary(),
     settings:routeFor(selected), memories:store.memories(selected),
-    episodes:store.episodes(selected).slice(0,100), selected,
+    episodes:store.episodes(selected), automaticEpisodes:store.automaticEpisodesEnabled(selected,session.conversationId), selected,
     conversationId:session.conversationId,conversations:store.listConversations(selected) });
 };
 const manage = async (value:unknown, post:(value:unknown)=>void, surface:string, port:ClientPort) => {
@@ -270,6 +271,12 @@ const manage = async (value:unknown, post:(value:unknown)=>void, surface:string,
       if (!(error instanceof StorageConflict)) throw error;
       post({type:"desktop.profile.conflict",message:error.message}); return;
     }
+  }
+  if(cmd.op==="episodes.automatic"){
+    if(cmd.characterId!==current.characterId||cmd.conversationId!==current.conversationId||session.running)return;
+    store.setAutomaticEpisodes(current.characterId,current.conversationId,cmd.enabled);
+    management();
+    return;
   }
   if(cmd.op==="episode.source"){
     if(cmd.characterId!==current.characterId)return;

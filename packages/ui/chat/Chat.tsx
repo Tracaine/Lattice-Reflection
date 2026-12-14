@@ -18,7 +18,7 @@ type ArchivedMessage = {cursor:number;editId:string;messageId:string;role:"user"
 type SavedConnection = {slot:"lmstudio"|"compatible";baseUrl:string;bearer:boolean;revision:number};
 type SanctuaryBinding = {characterId:string;userId:string;baseUrl:string;bearer:boolean;revision:number};
 type MemoryDiagnostic = Extract<CompanionEvent,{kind:"memory.diagnostic"}>["body"];
-type DesktopState = {connections:SavedConnection[];sanctuary:SanctuaryBinding|null;conversationId:string;conversations:SavedConversation[];type:"desktop.state";profiles:CharacterProfile[];selected:string;settings:Settings;memories:Array<{id:string;text:string}>;episodes:SavedEpisode[]};
+type DesktopState = {connections:SavedConnection[];sanctuary:SanctuaryBinding|null;conversationId:string;conversations:SavedConversation[];type:"desktop.state";profiles:CharacterProfile[];selected:string;settings:Settings;memories:Array<{id:string;text:string}>;episodes:SavedEpisode[];automaticEpisodes:boolean};
 type Wire = { port: MessagePort; welcome: Welcome; snapshot: Snapshot };
 type AvatarResult = {bytes?:ArrayBuffer|null;error?:string;cancelled?:boolean;token?:string};
 declare global {
@@ -755,7 +755,7 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
             <button type="button" onClick={()=>presentation?void refreshInputs():window.companionHost.hostAction("mic.refresh")}>Refresh microphone list</button>
             <label><input type="checkbox" name="autoSendVoice" defaultChecked={state.settings.autoSendVoice}/> Send transcriptions automatically</label>
             <p>By default, review and edit a transcript before sending. The microphone uses only the selected transcription service.</p>
-            <p>Hosted dialogue sends your inputs, recent conversation, and relevant reviewed memories to the selected provider. Windows voice takes precedence for playback and does not upload replies. OpenAI voice output is separate from microphone transcription. Keys are managed under Provider keys.</p>
+            <p>Hosted dialogue sends your inputs, recent conversation, and relevant saved memories to the selected provider. Windows voice takes precedence for playback and does not upload replies. OpenAI voice output is separate from microphone transcription. Keys are managed under Provider keys.</p>
             {profileConflict&&<p role="alert">{profileConflict} Copy any unsaved edits before reloading the settings.</p>}
             {profileConflict&&<button type="button" onClick={()=>{setProfileConflict("");manage({op:"load"});}}>Reload character settings</button>}
             <button disabled={pending||!!profileConflict}>Save character settings</button>
@@ -764,9 +764,13 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
         <ProviderKeys disabled={pending||recording} command={window.companionHost.credentials}
           endpoints={{...Object.fromEntries(connections.map(c=>[c.slot,c.baseUrl])),...(state.sanctuary?{sanctuary:state.sanctuary.baseUrl}:{})}}/>
         <details open={episodeEdit!==null?true:undefined}><summary>Saved episodes</summary>
-          <p>Save concrete events from your own messages. Reflection can recall relevant episodes in new chats
-            with this character. It does not infer moods or change their instructions.
-            {state.settings.kind==="sanctuary"&&" Sanctuary uses its own memory; these episodes are not sent to it."}</p>
+          <p>Reflection saves some plainly stated past events from your messages and can bring them up in later chats.
+            Use Remember to choose one yourself. For a fictional scene or a chat you don’t want remembered automatically, turn this off.</p>
+          <label><input type="checkbox" checked={state.automaticEpisodes} disabled={pending||state.settings.kind==="sanctuary"}
+            onChange={event=>manage({op:"episodes.automatic",characterId:state.selected,conversationId:state.conversationId,
+              enabled:event.target.checked})}/> Automatic episodes for this conversation</label>
+          <p>{state.settings.kind==="sanctuary"?"Sanctuary uses its own memory. Local episodes are not sent to it.":
+            "Turning this off stops automatic capture and recall here, and pauses this chat’s automatic episodes in other chats. Manually saved episodes stay available."}</p>
           <output aria-live="polite">{episodeStatus}</output>
           {episodeEdit&&<form onSubmit={event=>{
             event.preventDefault();
@@ -777,10 +781,10 @@ export function Chat({surface="combined",skin}:{surface?:"combined"|"avatar"|"ch
             <button disabled={!episodeEdit.text.trim()}>Save episode</button>
             <button type="button" onClick={()=>setEpisodeEdit(null)}>Cancel episode</button>
           </form>}
-          {!state.episodes.length&&<p>No saved episodes. Use Remember on one of your messages.</p>}
+          {!state.episodes.length&&<p>No saved episodes yet.</p>}
           {state.episodes.map(episode=><article key={episode.id}>
             <p>{episode.text}</p>
-            <small>{episode.sourceCurrent?new Date(episode.createdAtMs).toLocaleDateString():"Source edited or removed. This episode will not be recalled."}</small>
+            <small>{episode.automatic?"Auto-saved · ":""}{episode.sourceCurrent?new Date(episode.createdAtMs).toLocaleDateString():"Source edited or removed. This episode will not be recalled."}</small>
             {episode.sourceCurrent&&<button type="button" onClick={()=>episodeSource?.id===episode.id?setEpisodeSource(null):
               manage({op:"episode.source",characterId:state.selected,id:episode.id})}>{episodeSource?.id===episode.id?"Hide source":"Show source"}</button>}
             {episode.sourceCurrent&&<button type="button" onClick={()=>setEpisodeEdit({messageId:episode.messageId,conversationId:episode.conversationId,revision:episode.revision,text:episode.text})}>Edit episode</button>}

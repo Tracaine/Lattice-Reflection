@@ -28,13 +28,16 @@ microphone transcription and speech are separately configured.
 - **New Conversation** keeps the earlier chat in the picker. Edit and
   regenerate to replace the active tail; superseded text stays in **Previous
   versions**. Permanent deletion is a separate confirmed action.
-- Click **Remember** on one of your own messages, review the concrete past
-  event and save. **Saved episodes** lets you edit, remove or inspect the
-  original message. Reflection can send relevant episodes to a direct model
-  in a later chat and shows the episodes sent with the latest reply. It does
-  not automatically infer moods or turn recollections into character
-  instructions. Editing/removing the source stops that episode from being
-  recalled until you approve an updated one. Authored reference notes are separate.
+- Reflection automatically saves some plainly stated past events and recalls
+  relevant episodes in later chats with that character. Capture and matching
+  run locally without a second model. The selected direct model receives the
+  episodes used in a reply, which are listed under that reply. Sanctuary
+  still owns its own memory.
+- **Saved episodes** lets you view a source, edit or remove an episode, or
+  turn automatic episodes off for a specific chat. Turn it off before a
+  fictional scene or a chat you don’t want saved automatically. **Remember**
+  still lets you explicitly save an episode. Superseded source revisions are
+  excluded, and a removed episode won't be re-created from that message.
 - With a direct model, attach one UTF-8 text or Markdown file up to 24 KB to a
   turn. Review its name before sending. Reflection keeps the file with that
   message and sends it again only when regenerating that turn. A file is not a

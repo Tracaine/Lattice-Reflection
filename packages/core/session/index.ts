@@ -7,7 +7,7 @@ import { matchesActiveScope, parseCommand, parseVisualRendererReport } from "../
 import { CompanionStore } from "../../storage";
 import { builtinMock } from "../../session-backends/builtin";
 
-import { recallEpisodes } from "../memory";
+import { extractEpisode, isFictionalTurn, recallEpisodes } from "../memory";
 import { Director } from "../director";
 import { mockChannel } from "../../channels/mock";
 
@@ -207,7 +207,14 @@ export class MockSession {
       if(attachment&&!capabilities.textAttachments&&(command.kind==="input.submit"||command.body.text===null||selectedMessage?.role==="user")){
         return reject("unsupported_capability","Text files need a direct model connection. This route does not send attached files.");
       }
-      const memories = capabilities.contextOwner==="companion" ? this.store.memories(characterId) : [];
+      const localContext=capabilities.contextOwner==="companion";
+      const automaticEpisodes=localContext&&this.store.automaticEpisodesEnabled(characterId,conversationId);
+      const recentUserText=automaticEpisodes
+        ? (selectedMessage?this.store.priorMessages(characterId,conversationId,selectedMessage.id):
+          this.store.history(characterId,conversationId,24)).filter(message=>message.role==="user").slice(-12) : [];
+      const fictionalTurn=isFictionalTurn(text)||recentUserText.some(message=>isFictionalTurn(message.text));
+      const episodeText=automaticEpisodes&&!fictionalTurn&&!attachment?extractEpisode(text):undefined;
+      const memories = localContext ? this.store.memories(characterId) : [];
       // Rank reviewed notes lexically; an empty match deliberately sends no memories.
       const tokens = new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
       const relevant = memories.map(m => ({m, score: new Set((m.text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter(t => tokens.has(t))).size}))
@@ -223,7 +230,7 @@ export class MockSession {
       let messageId:string,assistantMessageId:string,revision=1;
 
       if(command.kind==="input.revise"){
-        const edited=this.store.revise({characterId,conversationId,...command.body,editId:command.commandId,frozenContext});
+        const edited=this.store.revise({characterId,conversationId,...command.body,editId:command.commandId,frozenContext,episodeText});
         messageId=edited.user.id;
         assistantMessageId=edited.assistant.id;
         revision=edited.assistant.revision;
@@ -237,7 +244,7 @@ export class MockSession {
         // Snapshots replace the visible tail instead of adding a duplicate turn on edit.
         this.snapshot();
       }else{
-        const accepted=this.store.accept({characterId,conversationId,commandId:command.commandId,...command.body,frozenContext});
+        const accepted=this.store.accept({characterId,conversationId,commandId:command.commandId,...command.body,frozenContext,episodeText});
         this.emit("command.result",{commandId:command.commandId,status:"accepted",effect:"committed",
           turnId:accepted.turnId,messageId:accepted.messageId,error:null},accepted.turnId);
         if(accepted.duplicate)return;
@@ -254,7 +261,7 @@ export class MockSession {
       const history=capabilities.contextOwner==="companion"
         ? this.store.history(characterId,conversationId,Math.min(100,(picked?.historyMessages??20)+2)) : [];
       const episodes=capabilities.contextOwner==="companion"
-        ? recallEpisodes(text,this.store.episodes(characterId).filter(e=>e.messageId!==messageId)) : [];
+        ? recallEpisodes(text,this.store.episodes(characterId,true).filter(e=>e.messageId!==messageId&&(!e.automatic||(automaticEpisodes&&!fictionalTurn)))) : [];
       let offset = 0;
       let outcome: "completed" | "failed" | "cancelled" = "failed";
       let finishKind: "completed" | "limited" | "filtered" = "completed";
